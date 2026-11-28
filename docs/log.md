@@ -11,6 +11,30 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-11-29 — a sweep for "a message that does not depend on what happened", so nobody re-runs it
+
+All 29 probes in `hack/` and `scripts/` were swept for one pattern: a line whose
+content is the same whether or not the operation before it did anything. It is
+the pattern that made `probe-apikey-rbac.sh` print "touched N RestDefinition(s)"
+on every run since it was written, while the annotate itself failed silently. The
+candidate finder was crude by design: a silenced failure (output discarded or
+`|| true`), then an outcome-asserting line within four lines. A control confirmed
+it fires on the known bug. It produced 12 hits.
+
+All twelve were correct code on inspection. `hack/gke-run.sh`'s helm installs
+discard their output but test the exit status with `|| void`;
+`publish-release-assets.sh` falls through to a create whose own outcome is
+checked; the apiKey probe's line is now the fixed version, reporting a measured
+count. So the pattern existed once, is fixed, and appears nowhere else.
+
+The finder was NOT added as a screen. Twelve of twelve hits being false positives
+makes it noise as a gate, and a noisy screen gets switched off, taking its real
+catches with it. The decidable neighbouring class, a status read after a pipe or
+without the `|| RC=$?` guard, is already guarded mechanically by
+`hack/detect-rc-capture.py`. What is durable is the question, not the finder:
+"would this line print if the operation had done nothing?" It came from the
+installer session.
+
 ## 2026-11-28 — the first dry run since `ci/` left the package, and R5 measured
 
 **Part A: the release path, dry-run after #273.** PR #273 (commit `4330ce8`,

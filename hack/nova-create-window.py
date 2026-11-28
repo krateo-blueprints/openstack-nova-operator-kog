@@ -1236,12 +1236,35 @@ def _draw(events=None, host=GOOD_HOST, poll=None, **kw):
     return d
 
 
+def _analyse_safe(run_dir):
+    """analyse_run for the self-test: an exception inside the code under test
+    becomes a VALUE ("CRASH: <type>: <msg>" as the exit code, the same text under
+    rep["crash"]) that the arm compares and fails on BY NAME, instead of aborting
+    the suite and leaving every later arm unrun. Four mutations (missing
+    teardown.json, rules not recorded, missing summary, no startup line) were
+    caught only by such a crash; this is what gives them a name and a message."""
+    try:
+        return analyse_run(run_dir)
+    except Exception as e:  # noqa: BLE001 -- the point is to catch the code under test
+        msg = "CRASH: %s: %s" % (type(e).__name__, e)
+        return msg, {"crash": msg, "draws": [], "notes": []}
+
+
+def _classify_pass_safe(*a):
+    try:
+        return classify_pass(*a)
+    except Exception as e:  # noqa: BLE001
+        return {"state": "CRASH: %s: %s" % (type(e).__name__, e)}
+
+
 def _first(rep, bucket, field, draw=0):
     """The first discard/void of a draw, or "NONE". An arm that indexed [0] on an
     EMPTY list raised IndexError, so a mutation that removed the discard was
     caught by a CRASH (which aborts every later arm) rather than by a NAMED
     failing assertion. 14 of 63 mutations were caught that way; this makes the
     absence a value an arm can compare, and fail on by name."""
+    if rep.get("crash"):
+        return rep["crash"]
     try:
         return rep["draws"][draw][bucket][0][field]
     except (KeyError, IndexError, TypeError):
@@ -1265,7 +1288,7 @@ def _self_test():
     def run_case(name, draws, **kw):
         root = os.path.join(tmp, name)
         _write_run(root, draws, **kw)
-        return analyse_run(root)
+        return _analyse_safe(root)
 
     five = [_draw() for _ in range(5)]
     # ---- verdict branches, both directions ----------------------------------
@@ -1330,7 +1353,7 @@ def _self_test():
       "reader-unclean", _first(rep, "discards", "code"))
     # ---- the PASS CLASSIFIER ------------------------------------------------
     def pc(kind, **kw):
-        return classify_pass(_ctl_log("n1", kind), "n1", dict(RULES, **kw))
+        return _classify_pass_safe(_ctl_log("n1", kind), "n1", dict(RULES, **kw))
     t("a 16s single-object pass OFF the grid, grid validated -> HINT", "HINT", pc("hint")["state"])
     t("  the validated grid is what licenses it", True, pc("hint")["grid_validated"])
     t("control (no hint, as at 0.98.0): NO-HINT-PASS, an ABSENT", "NO-HINT-PASS", pc("nohint")["state"])
@@ -1379,12 +1402,12 @@ def _self_test():
 
     root = os.path.join(tmp, "p_expected")
     _write_run(root, [_draw(controller_log="nohint")], oasgen="0.99.0")
-    code, rep = analyse_run(root)
+    code, rep = _analyse_safe(root)
     t("at oasgen 0.99.0 an absent hint pass is called out, not passed quietly", True,
       code == 0 and any("ABSENT at a version that should carry it" in n for n in rep["notes"]))
     root = os.path.join(tmp, "p_expected2")
     _write_run(root, [_draw(controller_log="nohint")], oasgen="0.98.0")
-    t("at 0.98.0 (the control) the same absence carries no such note", [], analyse_run(root)[1]["notes"])
+    t("at 0.98.0 (the control) the same absence carries no such note", [], _analyse_safe(root)[1]["notes"])
 
     # ---- the per-draw null: stated before the create, checked per draw -------
     code, rep = run_case("ow_in", [_draw(events=_mk_events(STEADY, ready_delay=20))] + five[:4])
@@ -1470,7 +1493,7 @@ def _self_test():
                          td={"proven": False, "why": "x"})
     t("teardown unproven -> exit 4 even over VOID", 4, code)
     os.remove(os.path.join(tmp, "clean", "teardown.json"))
-    code, rep = analyse_run(os.path.join(tmp, "clean"))
+    code, rep = _analyse_safe(os.path.join(tmp, "clean"))
     t("NO teardown.json -> exit 4, not a pass", 4, code)
     code, rep = run_case("breach", five, cap_breach="6 servers under prefix, cap 5")
     t("a cap breach is a FAILED run, exit 4", 4, code)
