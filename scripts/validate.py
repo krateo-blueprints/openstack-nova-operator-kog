@@ -3027,6 +3027,74 @@ def verify_no_request_field_above_microversion_baseline(errors):
             % (asset, line, sch, prop, ver[0], ver[1], BASELINE[0], BASELINE[1]))
 
 
+def verify_network_port_is_declared(errors):
+    """`Network.port` must stay declared in server.yaml, as a 2.1 string.
+
+    WHY THIS EXISTS AND WHAT IT ADDS. The microversion screen
+    (verify_no_request_field_above_microversion_baseline) already has the
+    request-versus-response control, but it only ever looks at fields that
+    CARRY an `x-nova-microversion` annotation. `port` carries none, so that
+    screen is silent about it in both directions: it would not notice `port`
+    being dropped, and "it accepts port" is vacuously true of a screen that
+    accepts everything. So the direction that is worth asserting here is
+    PRESENCE: Nova's networks item is `additionalProperties: False`, and
+    without this field a Composition cannot boot on a pre-created port
+    (issue #283). A later tidy-up of the Network component must not drop it.
+
+    It also asserts `port` is NOT annotated above the baseline, because the
+    claim that it needs no gate rests on it being a 2.1 field.
+    """
+    import re
+
+    path = os.path.join("chart", "assets", "server.yaml")
+
+    def judge(text):
+        """(found_port, port_type, port_annotation) from the Network block."""
+        m = re.search(r'^    Network:\s*\n((?:(?:        |      \w).*\n|\s*\n|\s*#.*\n)+)',
+                      text, re.M)
+        if not m:
+            return (None, None, None)
+        block = m.group(1)
+        pm = re.search(r'^        port:\s*\n((?:          .*\n|\s*\n)+)', block, re.M)
+        if not pm:
+            return (False, None, None)
+        body = pm.group(1)
+        t = re.search(r'^          type:\s*(\S+)', body, re.M)
+        a = re.search(r'x-nova-microversion:\s*"?([0-9.]+)"?', body)
+        return (True, t.group(1) if t else None, a.group(1) if a else None)
+
+    # CONTROL: judge() must report ABSENT for a Network without port and
+    # PRESENT for one with it, so a passing sweep is about the code that runs.
+    without = ('components:\n  schemas:\n    Network:\n      type: object\n'
+               '      properties:\n        uuid:\n          type: string\n'
+               '    Other:\n      type: object\n')
+    with_port = without.replace('    Other:',
+                                '        port:\n          type: string\n    Other:')
+    if judge(without)[0] is not False or judge(with_port)[:2] != (True, "string"):
+        errors.append("validate.py: the Network.port screen cannot tell a Network "
+                      "with `port` from one without it (got %r and %r)."
+                      % (judge(without), judge(with_port)))
+        return
+
+    found, ptype, ann = judge(open(path, encoding="utf-8").read())
+    if found is None:
+        errors.append(f"{path}: no `Network` component found, so this screen "
+                      f"swept nothing. An empty sweep is not a clean result.")
+    elif not found:
+        errors.append(f"{path}: `Network` no longer declares `port`. Nova's "
+                      f"networks item is additionalProperties:false, so without "
+                      f"it a Composition cannot boot on a pre-created Neutron "
+                      f"port (issue #283).")
+    else:
+        if ptype != "string":
+            errors.append(f"{path}: `Network.port` has type {ptype!r}; Nova "
+                          f"takes a uuid string (or null).")
+        if ann is not None:
+            errors.append(f"{path}: `Network.port` is annotated microversion "
+                          f"{ann}, but it is a 2.1 field in Nova's base create "
+                          f"schema.")
+
+
 def verify_no_schema_defaults_in_assets(errors):
     """No OAS asset may declare a `default:` SCHEMA KEYWORD.
 
@@ -4028,6 +4096,7 @@ def _registered_checks():
                   verify_no_header_parameters_in_assets,
                   verify_no_schema_defaults_in_assets,
                   verify_no_request_field_above_microversion_baseline,
+                  verify_network_port_is_declared,
                   verify_boot_index_has_no_lower_bound,
                   verify_no_conflict_markers,
                   verify_doc_link_fragments_resolve,
