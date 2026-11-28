@@ -100,6 +100,23 @@ EXIT_OK, EXIT_FINDING, EXIT_VOID, EXIT_REFUSED, EXIT_TEARDOWN, EXIT_USAGE = 0, 1
 
 RULES = {
     "min_usable_draws": 1,
+    # hint_s PROVENANCE, and what KIND of number it is. 15.0 is a DURATION, read from
+    # source and not fitted to observations: `const RecheckWhenWaiting = 15 *
+    # time.Second` at recheck.go:30 (core-provider; value read by the ironic
+    # session, 2026-11-28). It is deliberately NOT fetched at run time: a network
+    # read at classification time would let an offline-testable classifier VOID for
+    # a reason unrelated to the measurement. A dated, source-cited constant is the
+    # trade. If upstream changes it, this line and its date change in a PR.
+    #
+    # WHY THIS NOTE EXISTS. The ironic session's own working note said
+    # "RecheckAfter=0 at 0.98.0 vs 10 at 0.99.0". THE 10 WAS A COUNT OF OCCURRENCES
+    # IN A SOURCE FILE, AND THEY CARRIED IT AS A DURATION. They set a classifier
+    # band of 8-12s on that basis. The real signal is 15.2s, so that band would
+    # have excluded EVERY TRUE POSITIVE, reported "0 lines in the band", and
+    # concluded the hint does not fire, with five draws at 15.0s in the same
+    # output. A grep for the same symbols here returned 0 at v1.34.0 and 11 at
+    # v1.35.0: also counts, also not durations. Neither session had read a duration
+    # until it read recheck.go. The test is `gap >= hint_s`, NEVER a band.
     "hint_s": 15.0,
     "grid_tolerance_s": 2.0,
     "enqueue_tolerance_s": 1.0,
@@ -1219,6 +1236,18 @@ def _draw(events=None, host=GOOD_HOST, poll=None, **kw):
     return d
 
 
+def _first(rep, bucket, field, draw=0):
+    """The first discard/void of a draw, or "NONE". An arm that indexed [0] on an
+    EMPTY list raised IndexError, so a mutation that removed the discard was
+    caught by a CRASH (which aborts every later arm) rather than by a NAMED
+    failing assertion. 14 of 63 mutations were caught that way; this makes the
+    absence a value an arm can compare, and fail on by name."""
+    try:
+        return rep["draws"][draw][bucket][0][field]
+    except (KeyError, IndexError, TypeError):
+        return "NONE"
+
+
 def _self_test():
     import shutil
     import tempfile
@@ -1275,30 +1304,30 @@ def _self_test():
     code, rep = run_case("hot", [_draw(host=hot)] + five[:4])
     t("a draw at load 50 is discarded", False, rep["draws"][0]["usable"])
     t("  by the host-load rule, naming the number", True,
-      rep["draws"][0]["discards"][0]["code"] == "host-load" and "50.00" in rep["draws"][0]["discards"][0]["detail"])
+      _first(rep, "discards", "code") == "host-load" and "50.00" in _first(rep, "discards", "detail"))
     t("  the other four draws are untouched", [True] * 4, [x["usable"] for x in rep["draws"][1:]])
     t("  and the report says WHICH draws it discarded", 1, rep["discarded"])
     code, rep = run_case("onehost", [_draw(host=GOOD_HOST[:1])] + five[:4])
     t("ONE host sample is not enough to call a draw clean", "host-state-unread",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     code, rep = run_case("nohost", [_draw(host=None)] + five[:4])
     t("an UNREAD host is not 'clean': discarded host-state-unread", "host-state-unread",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     code, rep = run_case("slow", [_draw(poll=_good_poll(status_5xx=True))] + five[:4])
     t("a 503 from the cloud during the draw -> cloud-degraded", "cloud-degraded",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     code, rep = run_case("nopoll", [dict(_draw(), poll=None)] + five[:4])
     t("no poll record at all -> cloud-state-unread (unread is not clean)", "cloud-state-unread",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     code, rep = run_case("short", [_draw(events=_mk_events(STEADY, end_t=100.0))] + five[:4])
-    t("a window cut short is discarded", "window-incomplete", rep["draws"][0]["discards"][0]["code"])
+    t("a window cut short is discarded", "window-incomplete", _first(rep, "discards", "code"))
     code, rep = run_case("unclean", [_draw(events=_mk_events(STEADY, clean=False))] + five[:4])
     t("a reader that did not reach clean EOF is discarded", "reader-unclean",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     ev_nosum = [r for r in _mk_events(STEADY) if r["record"] != "summary"]
     code, rep = run_case("nosummary", [_draw(events=ev_nosum)] + five[:4])
     t("NO summary record (the file just ended) is discarded, not read as 'nothing happened'",
-      "reader-unclean", rep["draws"][0]["discards"][0]["code"])
+      "reader-unclean", _first(rep, "discards", "code"))
     # ---- the PASS CLASSIFIER ------------------------------------------------
     def pc(kind, **kw):
         return classify_pass(_ctl_log("n1", kind), "n1", dict(RULES, **kw))
@@ -1323,6 +1352,11 @@ def _self_test():
                     dict(RULES))["state"])
     t("hint PLUS queue delay (gap 16 against hint 15) is read as >= the hint, not a band", "HINT",
       pc("hint")["state"])
+    t("NEVER A BAND: a single-object off-grid pass that waited 60s (far above the 15s hint) is still HINT",
+      "HINT",
+      classify_pass(_ctl_log("n1", "hint").replace('"timestamp": "%s"' % _z(_S0 + 31.0 + 16.0),
+                                                    '"timestamp": "%s"' % _z(_S0 + 31.0 + 60.0)), "n1",
+                    dict(RULES))["state"])
     t("a hint that shares a tolerance cluster with the create pass is still found (row per queuedAt)",
       "hint", [r for r in pc("hint")["passes"] if r["gap_s"] and r["gap_s"] >= 15][0]["kind"])
     t("the denominator is printed (lines without queuedAt are counted, not dropped)", True,
@@ -1331,12 +1365,12 @@ def _self_test():
     t("a draw with a HINT pass is usable", True, rep["draws"][0]["usable"])
     code, rep = run_case("p_unread", [_draw(controller_log="nostart")])
     t("pass UNREAD is VOID-class: 'no flap' without knowing the mechanism ran says nothing", True,
-      code == 2 and rep["draws"][0]["void"][0]["code"] == "pass-unread")
+      code == 2 and _first(rep, "void", "code") == "pass-unread")
     code, rep = run_case("p_nolog", [_draw(controller_log=None)])
     t("no controller log at all is VOID too", 2, code)
     code, rep = run_case("p_starved", [_draw(controller_log="starved_grid")])
     t("a STARVED pass discards the draw (load, not the vendor)", "starved-pass",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     code, rep = run_case("p_burst", [_draw(controller_log="burst")])
     t("a BURST is a FINDING (exit 1), not a pass", 1, code)
     code, rep = run_case("p_ctl", [_draw(controller_log="nohint")])
@@ -1360,9 +1394,9 @@ def _self_test():
     t("exactly resync+tolerance (185s) is still inside", "inside", rep["draws"][0]["own_window"]["state"])
     code, rep = run_case("ow_miss", [_draw(events=_mk_events(STEADY, ready_delay=186))] + five[:4])
     t("186s (ironic's 'just past its own pass') is MISSED and the draw discarded", "missed-own-window",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     t("  the discard says which window it missed, with numbers", True,
-      "180" in rep["draws"][0]["discards"][0]["detail"] and "186" in rep["draws"][0]["discards"][0]["detail"])
+      "180" in _first(rep, "discards", "detail") and "186" in _first(rep, "discards", "detail"))
     code, rep = run_case("ow_other", [_draw(events=_mk_events(STEADY, ready_delay=186), resync_s=300)] + five[:4])
     t("the SAME 186s under a controller whose resync is 300s is inside (the window is per controller)",
       "inside", rep["draws"][0]["own_window"]["state"])
@@ -1392,18 +1426,18 @@ def _self_test():
 
     code, rep = run_case("relist", [_draw(events=_mk_events(STEADY, relist=True))] + five[:4])
     t("a probable re-list is flagged and the draw discarded", "relist",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     no_sync = [r for r in _mk_events(STEADY) if r["record"] != "event"] + [
         {"record": "event", "seq": 1, "delivered_t": 5.0, "probable_relist": False,
          "event": {"type": "ADDED", "object": {"metadata": {"uid": "u1"}, "status": {}}}}]
     no_sync = [no_sync[0], no_sync[2], no_sync[1]]
     code, rep = run_case("never_synced", [_draw(events=no_sync)] * 5)
     t("a CR that never reports Synced at all is VOID-class, not NO FLAP", True,
-      code == 2 and rep["draws"][0]["void"][0]["code"] == "synced-never")
+      code == 2 and _first(rep, "void", "code") == "synced-never")
     code, rep = run_case("never_ready", [_draw(events=_mk_events([(10.0, "False"), (280.0, "False")]))]
                          + five[:4])
     t("Ready never True is discarded, never a NO FLAP draw", "never-ready",
-      rep["draws"][0]["discards"][0]["code"])
+      _first(rep, "discards", "code"))
     # a flap in a contaminated draw is REPORTED and NOT COUNTED
     code, rep = run_case("flap_hot", [_draw(events=_mk_events(FLAPPY), host=hot)] + five[:4])
     t("a flap inside a discarded draw does not set the exit code", 0, code)
