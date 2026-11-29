@@ -66,8 +66,14 @@ jobs:
     # passes chart_version. What follows is kept because it is the reasoning the
     # migration rests on, and because the deadline below is still ahead.
     #
-    # R5 BECOMES A FAILURE IN charts 1.14.0, ON 2026-12-02 (announced in
-    # krateo-blueprints/charts#66). AND THAT DATE COULD NEVER HAVE TURNED THIS
+    # R5 BECOMES A FAILURE IN charts 1.15.0, ON 2026-12-02 BY THE AUTHOR'S STATED
+    # INTENT (krateo-blueprints/charts#66, implemented by charts#72, which was
+    # still OPEN when this was written: a date on an open PR is a plan, not a fact).
+    # The announcement first named 1.14.0, and THAT WAS WRONG: 1.14.0 has already
+    # shipped with R5 still advisory, byte-identical to 1.13.2 (11598 bytes, sha256
+    # eea8265a..., 6 warn("R5 / 0 fail("R5 in both; the tag objects differ, 3e09cde448f4
+    # for 1.13.2 and 49214b6a83ff for 1.14.0, which is the control that the two refs
+    # really are different refs). AND THAT DATE COULD NEVER HAVE TURNED THIS
     # REPOSITORY RED ON ITS OWN, which is worth writing down because the
     # announcement lists this repository as one of two that would: the pin below
     # is a full SHA at charts 1.13.2, and that checker is hermetic -- it reads
@@ -76,6 +82,14 @@ jobs:
     # file is the word "updates" in a comment. A pinned advisory check does not
     # become a failing check because its upstream released a new version.
     #
+    # THE DEADLINE VERSION IS RE-DERIVED, NOT QUOTED, like the pin itself. Three
+    # version numbers in this one block were each true when written and wrong later:
+    # the pin (1.10.0, now 1.13.2), release-oci's pin (2.1.0, now 2.3.2) and this
+    # deadline (1.14.0, now 1.15.0). Re-derive it from the TITLE AND DIFF OF THE
+    # CHARTS PR THAT IMPLEMENTS THE FLIP (charts#72: its title says 1.15.0 and its
+    # diff says "A failure from charts 1.15.0"), not from the announcement issue,
+    # whose number the implementation did not use.
+    #
     # WHAT THE DEADLINE ACTUALLY COSTS, then: not a red mark on 2 December, but
     # the ability to ever move this pin again. Staying unmigrated would have
     # frozen it at 1.13.2 permanently -- and a pin that can never move is a
@@ -83,8 +97,8 @@ jobs:
     # reviews the bump. That is the real reason to migrate on schedule rather
     # than when something goes red.
     #
-    # charts 1.14.0 IS PLANNED FOR 2026-12-02 AND CARRIES ONLY R5's warn() ->
-    # fail() FLIP (1.13.2 is still 6 warn()/0 fail() for R5). This repository
+    # charts 1.15.0 IS PLANNED FOR 2026-12-02 AND CARRIES ONLY R5's warn() ->
+    # fail() FLIP (1.13.2, and 1.14.0, are still 6 warn()/0 fail() for R5). This repository
     # already satisfies R5 because it releases through release-oci, so that
     # release should not change this repository's result.
     #
