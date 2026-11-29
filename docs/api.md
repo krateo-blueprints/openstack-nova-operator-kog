@@ -242,17 +242,26 @@ Substitute the value you read back:
 > the string appears only in `docs/api.md`, `docs/configuration.md`, `docs/release.md`
 > and one comment in `hack/probe-590-restart.sh` -- no workflow, no chart template, no
 > script -- while the two controls (`generatorBuild`, `status.server`) do appear in
-> workflows and templates (issue #309). More importantly, **nothing writes it.** The field
+> workflows and templates (issue #309). More importantly, **nothing stamps it on an oasgen-generated CR** (census below). The field
 > is in the generated schema from `0.53.0` (the plumbing bump v1.14.2 -> v1.27.0) but is
 > schema-only, so a gate such as `.status.observedGeneration == .metadata.generation`
 > compares against an absent field: no error, silently never equal, never fires, and
 > nothing says why. Same class as a declared field the vendor omits.
 >
-> *Attribution:* the local grep is measured here. The upstream half is **peer-reported
-> by the oasgen-provider maintainers, not measured here**: `SetObservedGeneration` in
-> `unstructured-runtime` v1.36.0 (`statusprojection.go:176-181`) has no caller but its
-> own test, nothing imports that package, and RDC lists the field in a
-> protect-from-clobber list (`helpers.go:225`) as "runtime-managed" while nothing sets it.
+> *Attribution:*
+>
+> - **Measured here:** the local grep above, and only that.
+> - **Third-hand, not verified here:** a cluster census of oasgen-generated CRs found
+>   **439 status samples across 23 kinds, none carrying the `observedGeneration` key**.
+>   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
+>   relayed it to us. We have not re-run it, and it is a census of those fleets' kinds,
+>   not of this chart's.
+> - **Reported, not verified here:** the upstream fix is oasgen-provider PR #1003.
+>
+> *Correction:* an earlier version of this paragraph carried a source-level premise
+> about the runtime library from the oasgen-provider maintainers. They withdrew it, so
+> it has been removed and is not evidence for anything above. The recommendation does not
+> rest on it.
 >
 > Note the registry path: a first probe of the dead org — the same name
 > with the hyphen removed — answered with 118 tags topping out at `1.0.1` and no
