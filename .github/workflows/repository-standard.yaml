@@ -12,13 +12,16 @@ permissions:
 jobs:
   repository-standard:
     # PINNED TO A FULL SHA, and the comment names the version it is: charts
-    # 1.13.2. Verified rather than copied from the message that proposed it --
-    # `refs/tags/1.13.2` is an annotated tag object 3e09cde448f4... that
-    # DEREFERENCES to 5825f8963e30..., which is the SHA below. A tag ref and the
-    # commit it points at are different objects, and pinning the tag object would
-    # pin nothing a runner can check out. (1.6.0, 1.8.0 and 1.10.0 were verified the same
-    # way and each in turn became this file's pin; this upstream moves several times a day, so
-    # treat any version in this file as stale and re-derive it.)
+    # 1.14.2. Verified rather than copied from the message that proposed it --
+    # `git ls-remote ... refs/tags/1.14.2 refs/tags/1.14.2^{}`: `refs/tags/1.14.2` is an
+    # annotated tag object 648fef16da0f... that DEREFERENCES to f7efb919f4c8..., which
+    # is the SHA below (the same read on 1.13.2 returned 3e09cde448f4 and 5825f8963e30,
+    # exactly what this file pinned before, which is the control that the dereference is
+    # real). A tag ref and the commit it points at are different objects, and pinning the
+    # tag object would pin nothing a runner can check out. (1.6.0, 1.8.0, 1.10.0 and
+    # 1.13.2 were verified the same way and each in turn became this file's pin; this
+    # upstream moves several times a day, so treat any version in this file as stale and
+    # re-derive it.)
     #
     # WHAT WAS MEASURED BEFORE MOVING THE PIN, because a bump's real risk is a
     # DIFFERENT rule tightening while you are reading the one you came for:
@@ -28,6 +31,23 @@ jobs:
     #   1.13.2: R1=2 R2=2 R3=4 R4=1 R6=2 R7=1 R8=1, R5 = 6 warn() / 0 fail()
     # Only R3 gained a fail(); R5 gained two warn()s. Diffing the two checkers is
     # the check; the release note is not.
+    #
+    # 1.13.2 -> 1.14.2 (the bump that made 1.14.2 the pin), recounted per rule as
+    # fail / warn in the one file that holds the rules (.github/workflows/repository-
+    # standard.yaml, non-empty, R5 present as control; the 1.13.2 row reproduces the
+    # table above):
+    #   1.13.2  11598 B sha256 eea8265a: R1 2/0  R2 2/0  R3 4/0  R4 1/0  R5 0/6  R6 2/0  R7 1/0  R8 1/1
+    #   1.14.0  11598 B sha256 eea8265a: byte-identical to 1.13.2 (it shipped WITHOUT the R5 flip)
+    #   1.14.1  13901 B sha256 5e70b95d: the same, plus R9 0/1
+    #   1.14.2  13901 B sha256 5e70b95d: byte-identical to 1.14.1; over it the release is
+    #           release-preflight's `ref` input only (a different file, one of release-oci's pins)
+    # (The 1.10.0 and 1.13.2 rows above count R8's fail() only and omit its one warn().)
+    # R9 is new at 1.14.1: "a publishing repository has secret scanning and push
+    # protection on", ADVISORY, one warn("R9". ITS INPUT IS ADMIN-ONLY: security_and_analysis
+    # is returned only to a caller with admin rights, which the run's token is not, so the field
+    # is usually absent and the rule emits a NOTICE that it could not be read. AN UNREAD
+    # RULE LOOKS LIKE A PASS IN A GREEN BUILD; it is not one, and a human with admin rights
+    # checks it with `gh api repos/<owner>/<repo> --jq '.security_and_analysis'`.
     #
     # THE FOURTH R3 FAIL IS LIVE HERE. It is the `krateo.io/source-repo`
     # annotation rule, and its gate is
@@ -54,17 +74,25 @@ jobs:
     # release-oci by SHA, and release-oci pins release-preflight and
     # publish-chart in turn), because that is where an org-wide write-scoped
     # secret crosses a trust boundary. This
-    # particular workflow takes no secret -- it reads files, with no network and
-    # no token -- so the trust argument does not reach it on its own. It is
+    # particular workflow takes no secret of ours: at 1.13.2 it read files only, and
+    # from 1.14.1 it also makes ONE read-only GET of this repository (R9) with the run's
+    # own token, which can produce a notice or a warning and nothing else -- so the
+    # trust argument does not reach it on its own. It is
     # pinned for consistency with the other two charts pins, so that one
     # repository does not hold two answers for one upstream.
     #
-    # R5 IS SATISFIED NOW: THIS REPOSITORY RELEASES THROUGH THE SHARED PATH.
+    # R5 IS SATISFIED NOW: THIS REPOSITORY'S ONLY PUSH PATH IS THE SHARED ONE.
     # release-tag.yaml is gone and .github/workflows/release.yaml calls
     # krateo-platformops/.github release-oci.yaml at 3.1.0, with an explicit
     # index_channel, `packages: write` on the calling job and a dispatch that
-    # passes chart_version. What follows is kept because it is the reasoning the
-    # migration rests on, and because the deadline below is still ahead.
+    # passes chart_version. prerelease.yaml, which used to call the chart-push
+    # action beside it (the one condition R5 still named: a push beside
+    # release-oci), now pushes through the same release-oci with `index_channel:
+    # none`, so no workflow calls chart-push. R5 at 1.14.2 reads 6 warn() sites; each
+    # tests something we now meet (an index_channel, `packages: write`, a
+    # chart_version on every dispatchable caller, no chart-push/publish-chart/
+    # release-preflight call, no release-tag.yaml). What follows is kept because it is
+    # the reasoning the migration rests on, and because the deadline below is still ahead.
     #
     # R5 BECOMES A FAILURE IN charts 1.15.0, ON 2026-12-02 BY THE AUTHOR'S STATED
     # INTENT (krateo-blueprints/charts#66, implemented by charts#72, which was
@@ -76,16 +104,21 @@ jobs:
     # really are different refs). AND THAT DATE COULD NEVER HAVE TURNED THIS
     # REPOSITORY RED ON ITS OWN, which is worth writing down because the
     # announcement lists this repository as one of two that would: the pin below
-    # is a full SHA at charts 1.13.2, and that checker is hermetic -- it reads
-    # files, with no network and no clock. Measured rather than assumed: at
-    # 1.13.2 R5 was 6 warn() and 0 fail(), and the only `date` match in the whole
-    # file is the word "updates" in a comment. A pinned advisory check does not
-    # become a failing check because its upstream released a new version.
+    # is a full SHA at charts 1.14.2, and that checker has no clock and a pinned
+    # body: nothing that arrives later changes what it does. (It was hermetic, files
+    # only, through 1.13.2; since 1.14.1 it also makes one read-only GET of this
+    # repository for R9, which on any failure falls back to an empty answer and can
+    # only ever produce a warn() or a notice, never touch R5 or fail the build.)
+    # Measured rather than assumed: at 1.14.2 R5 is 6 warn() and 0 fail(), and the
+    # only `date` matches in the whole file are two words, "updates" in a comment and
+    # `dependabot_security_updates` inside a printed notice: no clock is read. A
+    # pinned advisory check does not become a failing check because its upstream
+    # released a new version.
     #
     # THE DEADLINE VERSION IS RE-DERIVED, NOT QUOTED, like the pin itself. Three
     # version numbers in this one block were each true when written and wrong later:
-    # the pin (1.10.0, now 1.13.2), release-oci's pin (2.1.0, now 2.3.2) and this
-    # deadline (1.14.0, now 1.15.0). Re-derive it from the TITLE AND DIFF OF THE
+    # the pin (1.10.0, then 1.13.2, now 1.14.2), release-oci's pin (2.1.0, then 2.3.2,
+    # now 3.1.0) and this deadline (1.14.0, now 1.15.0). Re-derive it from the TITLE AND DIFF OF THE
     # CHARTS PR THAT IMPLEMENTS THE FLIP (charts#72: its title says 1.15.0 and its
     # diff says "A failure from charts 1.15.0"), not from the announcement issue,
     # whose number the implementation did not use.
@@ -95,10 +128,15 @@ jobs:
     # frozen it at 1.13.2 permanently -- and a pin that can never move is a
     # security argument lost, since the whole reason it is a SHA is that someone
     # reviews the bump. That is the real reason to migrate on schedule rather
-    # than when something goes red.
+    # than when something goes red. AND IT HAS NOW HAPPENED: the pin moved
+    # 1.13.2 -> 1.14.2 BECAUSE R5's last unmet condition (a push beside release-oci,
+    # prerelease.yaml's) was cleared, which is what made moving it safe. THE NEXT BUMP,
+    # to 1.15.0 when it ships, is the one where R5 becomes a failure and this
+    # repository's one-push-path setup is tested for real: read R5's block at that
+    # version before moving the pin, do not assume.
     #
     # charts 1.15.0 IS PLANNED FOR 2026-12-02 AND CARRIES ONLY R5's warn() ->
-    # fail() FLIP (1.13.2, and 1.14.0, are still 6 warn()/0 fail() for R5). This repository
+    # fail() FLIP (1.13.2, 1.14.0, 1.14.1 and 1.14.2 are all still 0 fail() for R5). This repository
     # already satisfies R5 because it releases through release-oci, so that
     # release should not change this repository's result.
     #
@@ -146,4 +184,4 @@ jobs:
     # context today, and making this one required would hand an upstream
     # advisory-to-error flip the power to block every pull request in this
     # repository on a day nobody here changed anything.
-    uses: krateo-blueprints/charts/.github/workflows/repository-standard.yaml@5825f8963e30193120c0460f6c6f31b596bf1ed8 # 1.13.2
+    uses: krateo-blueprints/charts/.github/workflows/repository-standard.yaml@f7efb919f4c8fbe37b01520e37790ab4b7404e63 # 1.14.2
