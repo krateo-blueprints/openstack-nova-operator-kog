@@ -424,6 +424,60 @@ is the defect's own trigger inverted: while the controller Deployment is missing
 > not repair itself" and cannot establish it, since a repair on a later round
 > would look identical.
 
+## Pre-releases
+
+A live test (krateo-openstack-blueprint #308 run B) installs a commit before it is tagged. `prerelease.yaml`
+publishes one, to GHCR only. It is adapted from krateo-blueprints/openstack-cinder-provider-kog, which was adapted
+from krateo-blueprints/rook-ceph-blueprint at `2f4ce94`.
+
+Run it:
+
+```console
+$ gh workflow run prerelease.yaml -R krateo-blueprints/openstack-nova-operator-kog -f ref=main
+$ gh run download <run id> -R krateo-blueprints/openstack-nova-operator-kog -n prerelease-<version> -D ./prerelease
+$ kubectl apply -f ./prerelease/compositiondefinition-openstack-nova-operator-kog.yaml
+$ kubectl apply -f ./prerelease/examples/composition.yaml
+```
+
+What it does:
+
+- **Version:** `X.Y.Z-main.g<sha7>` for a commit on `main`, `X.Y.Z-dev.g<sha7>` for any other commit
+  (`hack/release-version.sh derive`). `X.Y.Z` is the `base` input, or by default the newest release tag with its
+  patch plus one. This repository has no file that names the next version (the chart ships `CHART_VERSION` and the
+  example ships `<APIVERSION>`), so a release that is not the next patch passes `base` explicitly. It must be newer
+  than every release tag. Whether the commit is on `main` is measured against `origin/main`; a missing `origin/main`
+  is refused.
+- **Validate first:** the commit must have a successful `validate.yaml` run. That workflow, not `lint.yaml`, because
+  `lint.yaml` runs on pull requests only and a merged commit on `main` would never have a run to find.
+- **Stamps:** `CHART_VERSION` and `SOURCE_REF` in `chart/Chart.yaml` (version and appVersion) and
+  `chart/compositiondefinition.yaml`, exactly as `release.yaml`'s `assets` job stamps, followed by an assertion that no
+  placeholder survived. The CompositionDefinition already lives inside the chart, so it ships in the package.
+- **Pushes:** to `oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog` only, through the shared
+  chart-push action.
+- **Run artifact `prerelease-<version>`:** `PRERELEASE.txt` naming the commit and the run, the stamped
+  `compositiondefinition-<chart name>.yaml`, and `examples/composition.yaml` with its
+  `composition.krateo.io/<APIVERSION>` placeholder filled in as `composition.krateo.io/v<version, dots as
+  dashes>`. The workflow refuses an example that still carries the placeholder, and checks that the
+  CompositionDefinition's version serves exactly the example's apiVersion.
+
+What it cannot do:
+
+- **No index:** it calls no reusable workflow and holds no `CHARTS_PUBLISH_TOKEN`. The index content gate also
+  refuses any version that is not plain `X.Y.Z` (PUBLISHING.md rule 13).
+- **No release, no tag:** its permissions are exactly `contents: read` and `packages: write`, and its checkout keeps
+  no credential.
+- **Not picked by accident:** helm resolves a chart without `--version` to the newest version that is not a
+  pre-release, so a pre-release installs only by its exact version.
+- **Never released:** a tag publishes through the shared `release-oci`, whose release-preflight refuses a version that
+  is not plain `X.Y.Z` (`hack/validate-shared-preflight.py` measures that at our pin).
+
+`hack/validate-prerelease-channel.py` checks all of this in `validate.yaml`, and proves each workflow check fires on a
+mutated copy of `prerelease.yaml`.
+
+The shared repository-standard check may print an advisory R5 warning for this workflow: it calls the chart-push
+action beside release-oci. That warning is meant for a second release push. Here the push is a pre-release that
+release-oci cannot make, and PUBLISHING.md rule 14 requires the chart-push action for every chart push.
+
 ## PR-time checks
 
 Two other workflows run on every PR and push to `main`:
