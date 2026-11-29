@@ -572,6 +572,9 @@ EOF
   # A pre-existing cluster with our name must VOID *and must not be deleted*.
   # The baseline is made obtainable first, or this would VOID for the wrong
   # reason and the arm would prove nothing.
+  # The stub's artifact name follows the REAL pin, not a literal: it said 0.52.0 here
+  # until the pin moved to 0.54.1 and every arm below VOIDed at the baseline.
+  export STUB_PIN="${STUB_PIN:-$(pinned_version)}"
   cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # `run list` -> an id. `run download -D <dest>` must WRITE a baseline there:
