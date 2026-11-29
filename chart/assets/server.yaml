@@ -31,12 +31,40 @@ components:
       in: header
       name: X-Auth-Token
   schemas:
+    # A networks[] entry. Nova's BASE (2.1) create schema, from
+    # nova/api/openstack/compute/schemas/servers.py, is:
+    #
+    #     'networks': {'type': 'array', 'items': {'type': 'object',
+    #       'properties': {'fixed_ip': ..., 'port': {'type': ['string','null'],
+    #       'format': 'uuid'}, 'uuid': {'type': 'string'}},
+    #       'additionalProperties': False}}
+    #
+    # `additionalProperties: False`: Nova REJECTS an unknown key in a networks
+    # entry, which is why `port` has to be DECLARED here rather than passed
+    # through. `port` is a 2.1 field -- the control is `tag`, which is absent
+    # from that item and added by `create_v232` (a deepcopy at 2.32) -- so it
+    # needs no microversion annotation. `fixed_ip` also exists at 2.1 and is
+    # deliberately NOT declared here; it is out of scope for this change.
+    #
+    # READ FROM SOURCE, NOT YET MEASURED: that Nova accepts a uuid-less
+    # `{port: <id>}` entry and attaches the server to that port (issue #283).
     Network:
       type: object
       properties:
         uuid:
           type: string
           description: Neutron network UUID to attach to the instance.
+        port:
+          type: string
+          format: uuid
+          description: >-
+            ID of a pre-created Neutron port to attach the instance to. Use
+            this instead of `uuid` to boot on a port you created first.
+            NOT YET MEASURED: whether Nova accepts a `networks` entry carrying
+            only `port`, with no `uuid`, at microversion 2.1 is read from
+            Nova's source and has not been run against a real Nova. It is
+            pending the openstack-as-a-service live run (issue #283); treat it
+            as unverified until then.
     SecurityGroup:
       type: object
       properties:
