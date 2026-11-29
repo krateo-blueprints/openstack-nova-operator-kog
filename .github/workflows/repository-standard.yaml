@@ -61,7 +61,7 @@ jobs:
     #
     # R5 IS SATISFIED NOW: THIS REPOSITORY RELEASES THROUGH THE SHARED PATH.
     # release-tag.yaml is gone and .github/workflows/release.yaml calls
-    # krateo-platformops/.github release-oci.yaml at 2.1.0, with an explicit
+    # krateo-platformops/.github release-oci.yaml at 2.3.2, with an explicit
     # index_channel, `packages: write` on the calling job and a dispatch that
     # passes chart_version. What follows is kept because it is the reasoning the
     # migration rests on, and because the deadline below is still ahead.
@@ -70,15 +70,15 @@ jobs:
     # krateo-blueprints/charts#66). AND THAT DATE COULD NEVER HAVE TURNED THIS
     # REPOSITORY RED ON ITS OWN, which is worth writing down because the
     # announcement lists this repository as one of two that would: the pin below
-    # is a full SHA at charts 1.10.0, and that checker is hermetic -- it reads
+    # is a full SHA at charts 1.13.2, and that checker is hermetic -- it reads
     # files, with no network and no clock. Measured rather than assumed: at
-    # 1.10.0 R5 was 4 warn() and 0 fail(), and the only `date` match in the whole
+    # 1.13.2 R5 was 6 warn() and 0 fail(), and the only `date` match in the whole
     # file is the word "updates" in a comment. A pinned advisory check does not
     # become a failing check because its upstream released a new version.
     #
     # WHAT THE DEADLINE ACTUALLY COSTS, then: not a red mark on 2 December, but
     # the ability to ever move this pin again. Staying unmigrated would have
-    # frozen it at 1.10.0 permanently -- and a pin that can never move is a
+    # frozen it at 1.13.2 permanently -- and a pin that can never move is a
     # security argument lost, since the whole reason it is a SHA is that someone
     # reviews the bump. That is the real reason to migrate on schedule rather
     # than when something goes red.
