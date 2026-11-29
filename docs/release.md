@@ -430,10 +430,10 @@ A live test (krateo-openstack-blueprint #308 run B) installs a commit before it 
 publishes one, to GHCR only. It is adapted from krateo-blueprints/openstack-cinder-provider-kog, which was adapted
 from krateo-blueprints/rook-ceph-blueprint at `2f4ce94`.
 
-Run it:
+Run it. **`dry_run` defaults to `true`**, as `release.yaml`'s does, so a real publish says `-f dry_run=false` explicitly:
 
 ```console
-$ gh workflow run prerelease.yaml -R krateo-blueprints/openstack-nova-operator-kog -f ref=main
+$ gh workflow run prerelease.yaml -R krateo-blueprints/openstack-nova-operator-kog -f ref=main -f dry_run=false
 $ gh run download <run id> -R krateo-blueprints/openstack-nova-operator-kog -n prerelease-<version> -D ./prerelease
 $ kubectl apply -f ./prerelease/compositiondefinition-openstack-nova-operator-kog.yaml
 $ kubectl apply -f ./prerelease/examples/composition.yaml
@@ -466,6 +466,14 @@ What it does:
   dispatch, on a branch cut before the channel merged, failed at derive with exit 127 and `hack/release-version.sh: No
   such file or directory`, which reads as a broken runner. The "Require the channel scripts" step now refuses such a ref
   with a message. The fix is to update the branch onto main, or to choose a ref that contains the channel.
+
+A **dry run** skips the GHCR push and nothing else: derive, the ref and gate checks, login, stamping, packaging, staging
+and the attach all run. Its artifact is named `dryrun-<version>` (not `prerelease-<version>`), and its
+`PRERELEASE.txt` line 1 is `DRY RUN <version>. NOT PUBLISHED, NOT A RELEASE, NOT IN THE MARKETPLACE.` with a
+`chart: NOT PUSHED (dry run), nothing to install` line, so a consumer that matches the pre-release form exactly rejects
+it instead of installing a version that was never pushed. The gate's log line says which branch it took:
+`required: validate.yaml (lint exempt: main commit)` for a `-main` version, `required: validate.yaml lint.yaml (lint
+required: not a main commit)` for a `-dev` one.
 
 What it cannot do:
 

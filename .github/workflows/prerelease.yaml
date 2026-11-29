@@ -39,6 +39,11 @@ on:
         description: "The release this precedes, X.Y.Z. Default: the newest release tag with its patch plus one."
         required: false
         default: ""
+      dry_run:
+        description: "Run every step except the GHCR push, and mark the artifact as a DRY RUN no consumer will accept. DEFAULTS TO TRUE, as release.yaml's does: a real publish needs dry_run: false said explicitly."
+        required: false
+        type: boolean
+        default: true
 
 # Exactly these two. `contents: read` is what makes a tag or a GitHub release impossible from here; `packages: write`
 # is GHCR. The gate refuses any other set, and any job-level override.
@@ -74,6 +79,7 @@ jobs:
       - name: Derive the pre-release version
         env:
           BASE: ${{ github.event.inputs.base }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
@@ -84,8 +90,11 @@ jobs:
             echo "VERSION=${version}"
             echo "SERVED=composition.krateo.io/v${version//./-}"
             echo "OCI_REPO=oci://ghcr.io/krateo-blueprints/charts"
+            echo "DRY_RUN=${DRY_RUN}"
+            # A dry run's artifact has a DIFFERENT NAME, so a consumer that downloads `prerelease-<version>` does not find it.
+            if [ "${DRY_RUN}" = "true" ]; then echo "ARTIFACT=dryrun-${version}"; else echo "ARTIFACT=prerelease-${version}"; fi
           } >> "$GITHUB_ENV"
-          echo "pre-release ${version} of ${sha}"
+          echo "pre-release ${version} of ${sha} (dry_run=${DRY_RUN})"
 
       # The same refusal as a release (PUBLISHING.md rule 10): a commit no gate ran against is not worth a live test.
       #
@@ -107,6 +116,12 @@ jobs:
           case "${VERSION}" in
             *-main.g*) ;;
             *) need+=(lint.yaml) ;;
+          esac
+          # SAY WHICH BRANCH THE GATE TOOK. "Gate passed" reads the same for -main and -dev; this line is what shows the
+          # lint exemption actually fired for a main commit.
+          case "${VERSION}" in
+            *-main.g*) echo "required: ${need[*]} (lint exempt: main commit)" ;;
+            *) echo "required: ${need[*]} (lint required: not a main commit)" ;;
           esac
           for wf in "${need[@]}"; do
             runs="repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?head_sha=${SHA}&per_page=100"
@@ -141,12 +156,7 @@ jobs:
       # the two files, and then an assertion that no placeholder survived (sed succeeds whether or not it matched, and
       # helm's own semver check never reads the CompositionDefinition). The version shape is checked again here, before
       # anything is stamped.
-      - name: Package and push the chart
-        env:
-          CHART_PUSH: ${{ steps.chart-push.outputs.path }}
-          # push.sh reads the manifest back with these, after the login above.
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package the chart
         run: |
           set -euo pipefail
           bash hack/release-version.sh check prerelease "${VERSION}"
@@ -178,6 +188,23 @@ jobs:
           # source is chart/compositiondefinition.yaml, already inside the chart, so it is copied OUT and never
           # copied in or removed (removing it would delete the real file).
           cp chart/compositiondefinition.yaml "dist/compositiondefinition-${name}.yaml"
+          echo "packaged pkg/${name}-${VERSION}.tgz"
+
+      # THE ONLY STEP A DRY RUN SKIPS. Everything above it (derive, the ref and gate checks, login, locate, stamp, package)
+      # and everything below it (staging, attaching) runs either way, so a green dry run exercises the whole path but the
+      # registry write.
+      - name: Push the chart
+        if: ${{ !inputs.dry_run }}
+        env:
+          CHART_PUSH: ${{ steps.chart-push.outputs.path }}
+          # push.sh reads the manifest back with these, after the login above.
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash hack/release-version.sh check prerelease "${VERSION}"
+          name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)
+          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }
           bash "${CHART_PUSH}" "pkg/${name}-${VERSION}.tgz" "${OCI_REPO}"
           echo "pushed ${OCI_REPO}/${name}:${VERSION}"
 
@@ -204,11 +231,21 @@ jobs:
           cd_version=$(sed -n 's/^    version:[[:space:]]*//p' "dist/compositiondefinition-${name}.yaml")
           [ "composition.krateo.io/v${cd_version//./-}" = "${SERVED}" ] \
             || { echo "::error::the CompositionDefinition installs ${cd_version}, which serves composition.krateo.io/v${cd_version//./-}, not ${SERVED}"; exit 1; }
+          # LINE 1 IS WHAT A CONSUMER MATCHES EXACTLY (openstack-as-a-service's preart()). On a dry run it must NOT be the
+          # PRE-RELEASE form, and the chart line must carry nothing installable: an artifact of a version that was never
+          # pushed must fail the consumer's check, not pass it and send someone debugging a registry.
+          if [ "${DRY_RUN}" = "true" ]; then
+            first="DRY RUN ${VERSION}. NOT PUBLISHED, NOT A RELEASE, NOT IN THE MARKETPLACE."
+            chartline="chart: NOT PUSHED (dry run), nothing to install"
+          else
+            first="PRE-RELEASE ${VERSION}. NOT A RELEASE, NOT IN THE MARKETPLACE."
+            chartline="chart: ${OCI_REPO}/${name} --version ${VERSION}"
+          fi
           {
-            echo "PRE-RELEASE ${VERSION}. NOT A RELEASE, NOT IN THE MARKETPLACE."
+            echo "${first}"
             echo "commit: ${SHA}"
             echo "built by: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "chart: ${OCI_REPO}/${name} --version ${VERSION}"
+            echo "${chartline}"
             echo "served at: ${SERVED}"
           } > dist/PRERELEASE.txt
           ls -1 dist dist/examples
@@ -216,20 +253,26 @@ jobs:
       - name: Attach them to this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: prerelease-${{ env.VERSION }}
+          name: ${{ env.ARTIFACT }}
           path: dist/
           if-no-files-found: error
 
       - name: Summary
         run: |
           {
-            echo "## Pre-release \`${VERSION}\`"
-            echo
-            echo "Not a release and not in the Marketplace index. Commit \`${SHA}\`, served at \`${SERVED}\`."
-            echo
-            echo '```console'
-            echo "gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n prerelease-${VERSION} -D ./prerelease"
-            echo "kubectl apply -f ./prerelease/compositiondefinition-*.yaml"
-            echo "kubectl apply -f ./prerelease/examples/composition.yaml"
-            echo '```'
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "## DRY RUN \`${VERSION}\`"
+              echo
+              echo "Nothing was pushed: the chart does not exist at this version. Commit \`${SHA}\`. The artifact \`${ARTIFACT}\` is for reading, not installing."
+            else
+              echo "## Pre-release \`${VERSION}\`"
+              echo
+              echo "Not a release and not in the Marketplace index. Commit \`${SHA}\`, served at \`${SERVED}\`."
+              echo
+              echo '```console'
+              echo "gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n ${ARTIFACT} -D ./prerelease"
+              echo "kubectl apply -f ./prerelease/compositiondefinition-*.yaml"
+              echo "kubectl apply -f ./prerelease/examples/composition.yaml"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

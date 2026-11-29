@@ -118,6 +118,52 @@ def gate_problems(script):
             r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             if (r.returncode == 0) != want_ok:
                 out.append("the gate %s %s (rc %d)" % ("accepts" if r.returncode == 0 else "refuses", label, r.returncode))
+            # The log must say which branch the gate took, or a -main run and a -dev run read the same.
+            said = ("required: validate.yaml (lint exempt: main commit)" if "-main." in version
+                    else "required: validate.yaml lint.yaml (lint required: not a main commit)")
+            if want_ok and said not in r.stdout:
+                out.append("the gate does not print %r for %s" % (said, label))
+    return out
+
+
+def stage_problems(script):
+    """Run the staging step against the real example and CompositionDefinition, once as a dry run and once not.
+
+    Line 1 of PRERELEASE.txt is what a consumer (openstack-as-a-service's preart()) matches EXACTLY. A dry run must not
+    produce the PRE-RELEASE form there, nor an installable chart line, or a version that was never pushed passes the
+    consumer's check; and a real run must produce exactly the PRE-RELEASE form.
+    """
+    out = []
+    version = "0.1.13-main.gabc1234"
+    served = "composition.krateo.io/v0-1-13-main-gabc1234"
+    real_first = "PRE-RELEASE %s. NOT A RELEASE, NOT IN THE MARKETPLACE." % version
+    for dry in ("true", "false"):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(tmp, "examples"))
+            os.makedirs(os.path.join(tmp, "chart"))
+            os.makedirs(os.path.join(tmp, "dist"))
+            shutil.copy(os.path.join(ROOT, "chart", "Chart.yaml"), os.path.join(tmp, "chart"))
+            cd = open(os.path.join(ROOT, "chart", "compositiondefinition.yaml")).read()
+            cd = cd.replace("CHART_VERSION", version).replace("SOURCE_REF", version)
+            name = re.search(r"^name:\s*(\S+)", open(os.path.join(ROOT, "chart", "Chart.yaml")).read(), re.M).group(1)
+            open(os.path.join(tmp, "dist", "compositiondefinition-%s.yaml" % name), "w").write(cd)
+            env = dict(os.environ, VERSION=version, SERVED=served, SHA="abc", DRY_RUN=dry, OCI_REPO="oci://x/charts",
+                       GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1")
+            r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                out.append("the staging step fails with dry_run=%s (rc %d: %s)" % (dry, r.returncode, (r.stdout + r.stderr)[-160:]))
+                continue
+            lines = open(os.path.join(tmp, "dist", "PRERELEASE.txt")).read().splitlines()
+            if dry == "true":
+                if lines[0] == real_first or not lines[0].startswith("DRY RUN %s." % version):
+                    out.append("a dry run's PRERELEASE.txt line 1 is %r, which a consumer would accept as a pre-release" % lines[0])
+                if any("--version" in l or l.startswith("chart: oci://") for l in lines):
+                    out.append("a dry run's PRERELEASE.txt carries an installable chart line")
+            else:
+                if lines[0] != real_first:
+                    out.append("a real run's PRERELEASE.txt line 1 is %r, want %r" % (lines[0], real_first))
+                if not any(l == "chart: oci://x/charts/%s --version %s" % (name, version) for l in lines):
+                    out.append("a real run's PRERELEASE.txt has no chart: oci://… --version line")
     return out
 
 
@@ -202,12 +248,46 @@ def workflow_problems(text):
                 or r.index("check prerelease") > r.index(PUSH_CALL):
             out.append("step %d pushes without checking the pre-release shape first, in an earlier step and in the step "
                        "itself" % i)
+    # The package step: stamps both placeholders in both files, refuses a survivor, and packages. The push is a separate
+    # step (the only one a dry run skips), so the stamp is checked here, and it must come before the push.
+    packages = [i for i, r in enumerate(runs) if "helm package" in r]
+    if not packages:
+        out.append("never packages the chart")
+    for i in packages:
+        r = runs[i]
         if not re.search(r"s/CHART_VERSION/\$\{VERSION\}/g; s/SOURCE_REF/\$\{VERSION\}/g\" chart/Chart\.yaml chart/compositiondefinition\.yaml", r):
             out.append("step %d does not stamp CHART_VERSION and SOURCE_REF in chart/Chart.yaml and "
                        "chart/compositiondefinition.yaml" % i)
         if not re.search(r"grep -q CHART_VERSION chart/Chart\.yaml chart/compositiondefinition\.yaml", r) \
                 or not re.search(r"grep -q SOURCE_REF chart/Chart\.yaml chart/compositiondefinition\.yaml", r):
             out.append("step %d does not assert that no placeholder survived stamping" % i)
+        if pushes and i > min(pushes):
+            out.append("packages after it has pushed")
+    # DRY RUN. The input defaults to true and is boolean; the push step, and only it, is skipped by it; the derive step
+    # carries it into the environment; the artifact is named by a value that differs on a dry run.
+    inp = (((on.get("workflow_dispatch") or {}).get("inputs") or {}).get("dry_run") or {}) if isinstance(on, dict) else {}
+    if inp.get("default") is not True or inp.get("type") != "boolean":
+        out.append("dry_run input must be a boolean defaulting to true, got %s" % inp)
+    for i in pushes:
+        if str(steps[i].get("if") or "").replace(" ", "") != "${{!inputs.dry_run}}":
+            out.append("the push step is not skipped by `if: ${{ !inputs.dry_run }}` (got %r)" % steps[i].get("if"))
+    for i, st in enumerate(steps):
+        if i not in pushes and "if" in st and "dry_run" in str(st["if"]):
+            out.append("step %d is skipped by dry_run; only the push may be" % i)
+    wiring = [i for i in derive if str((steps[i].get("env") or {}).get("DRY_RUN")).replace(" ", "") == "${{inputs.dry_run}}"
+              and 'echo "DRY_RUN=${DRY_RUN}"' in runs[i] and 'echo "ARTIFACT=dryrun-${version}"' in runs[i]
+              and 'echo "ARTIFACT=prerelease-${version}"' in runs[i]]
+    if not wiring:
+        out.append("the derive step does not carry inputs.dry_run into DRY_RUN and name a dry run's artifact dryrun-<version>")
+    for i, st in enumerate(steps):
+        if str(st.get("uses", "")).startswith("actions/upload-artifact@") and \
+                str((st.get("with") or {}).get("name")).replace(" ", "") != "${{env.ARTIFACT}}":
+            out.append("the artifact is not named by ${{ env.ARTIFACT }}, so a dry run's is not distinguishable by name")
+    stages = [i for i, r in enumerate(runs) if "dist/PRERELEASE.txt" in r]
+    if not stages:
+        out.append("never writes dist/PRERELEASE.txt")
+    for i in stages:
+        out.extend(stage_problems(runs[i]))
     # The restamp itself: a sed that rewrites the composition.krateo.io apiVersion to ${SERVED}, in a step that loops
     # over examples/composition. A step that only greps for ${SERVED} afterwards is not one.
     restamp = [i for i, r in enumerate(runs) if "examples/nova-composition/*.yaml" in r and re.search(
@@ -392,8 +472,8 @@ MUTATE = [
      "jobs:\n  release:\n    uses: %s@aa90d48e1a101d5e9b3e547bca116b97c49513b5 # 2.1.0\n" % RELEASE_OCI),
     ("the publish token", "          GH_TOKEN: ${{ github.token }}\n",
      "          GH_TOKEN: ${{ github.token }}\n          T: ${{ secrets.CHARTS_PUBLISH_TOKEN }}\n"),
-    ("a git tag", '          echo "pre-release ${version} of ${sha}"\n',
-     '          echo "pre-release ${version} of ${sha}"\n          git tag "${version}"\n'),
+    ("a git tag", '          echo "pre-release ${version} of ${sha} (dry_run=${DRY_RUN})"\n',
+     '          echo "pre-release ${version} of ${sha} (dry_run=${DRY_RUN})"\n          git tag "${version}"\n'),
     ("a GitHub release", '          echo "pushed ${OCI_REPO}/${name}:${VERSION}"\n',
      '          echo "pushed ${OCI_REPO}/${name}:${VERSION}"\n          gh release create "${VERSION}" --prerelease\n'),
     ("a tag through the API", '          echo "pushed ${OCI_REPO}/${name}:${VERSION}"\n',
@@ -404,14 +484,23 @@ MUTATE = [
     ("a persisted checkout credential", "          fetch-depth: 0\n          persist-credentials: false\n",
      "          fetch-depth: 0\n"),
     ("no shape check before push",
-     '          bash hack/release-version.sh check prerelease "${VERSION}"\n          # DERIVED',
-     "          # DERIVED"),
-    ("no ref precondition", "      - name: Require the channel scripts in this ref\n        run: |\n          set -euo pipefail\n          if [ ! -f hack/release-version.sh ]; then\n",
-     "      - name: Require the channel scripts in this ref\n        run: |\n          set -euo pipefail\n          if false; then\n"),
-    ("the ref precondition deleted", "predates the pre-release channel", "has a problem"),
-    ("a ref precondition that checks the wrong file", "if [ ! -f hack/release-version.sh ]; then", "if [ ! -f hack/release-version.sh.bak ]; then"),
-    ("a ref precondition after derive", "      - name: Require the channel scripts in this ref\n",
-     "      - name: Derive after\n        run: echo bash hack/release-version.sh derive\n      - name: Require the channel scripts in this ref\n"),
+     '          bash hack/release-version.sh check prerelease "${VERSION}"\n          name=$(sed -n \'s/^name:[[:space:]]*//p\' chart/Chart.yaml | head -n1)\n          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }\n          bash "${CHART_PUSH}"',
+     '          name=$(sed -n \'s/^name:[[:space:]]*//p\' chart/Chart.yaml | head -n1)\n          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }\n          bash "${CHART_PUSH}"'),
+    ("a dry run that leaves line 1 as the PRE-RELEASE form", 'first="DRY RUN ${VERSION}. NOT PUBLISHED, NOT A RELEASE, NOT IN THE MARKETPLACE."',
+     'first="PRE-RELEASE ${VERSION}. NOT A RELEASE, NOT IN THE MARKETPLACE."'),
+    ("a dry run with an installable chart line", 'chartline="chart: NOT PUSHED (dry run), nothing to install"',
+     'chartline="chart: ${OCI_REPO}/${name} --version ${VERSION}"'),
+    ("a dry run decided by the wrong variable", 'if [ "${DRY_RUN}" = "true" ]; then\n            first=', 'if [ "${DRY_RUN}" = "never" ]; then\n            first='),
+    ("a real run labelled as a dry run", 'first="PRE-RELEASE ${VERSION}. NOT A RELEASE, NOT IN THE MARKETPLACE."\n            chartline="chart: ${OCI_REPO}',
+     'first="DRY RUN ${VERSION}. NOT PUBLISHED, NOT A RELEASE, NOT IN THE MARKETPLACE."\n            chartline="chart: ${OCI_REPO}'),
+    ("a push that ignores dry_run", "        if: ${{ !inputs.dry_run }}\n", ""),
+    ("a push skipped on a real run (inverted)", "        if: ${{ !inputs.dry_run }}\n", "        if: ${{ inputs.dry_run }}\n"),
+    ("dry_run defaulting to false", "        type: boolean\n        default: true\n", "        type: boolean\n        default: false\n"),
+    ("dry_run not carried into DRY_RUN", "          DRY_RUN: ${{ inputs.dry_run }}\n", '          DRY_RUN: "false"\n'),
+    ("a dry run's artifact named like a pre-release", "          name: ${{ env.ARTIFACT }}\n", "          name: prerelease-${{ env.VERSION }}\n"),
+    ("a step other than the push skipped by dry_run", "      - name: Install Helm\n", "      - name: Install Helm\n        if: ${{ !inputs.dry_run }}\n"),
+    ("a gate that does not say which branch it took", '            *-main.g*) echo "required: ${need[*]} (lint exempt: main commit)" ;;\n',
+     "            *-main.g*) true ;;\n"),
     ("no stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml', "true"),
     ("no CompositionDefinition stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml',
      'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml'),
