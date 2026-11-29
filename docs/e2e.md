@@ -46,9 +46,9 @@ helm upgrade --install oasgen-provider \
 > [!NOTE]
 > **`0.74.0` here is the version the Krateo installer shipped when these pages
 > were aligned, and every install page in this repo names the same one. The
-> installer now pins `0.98.0`**; moving these pages, and the smoke `platform`
-> arm that runs `0.74.0`, to it is a decision and not a typo fix, so they still
-> say `0.74.0`. This page used to say `0.52.0` —
+> installer now pins `0.98.0`**; moving these pages to it is a decision and not a typo fix, so they still
+> say `0.74.0`. (The smoke `platform` arm already runs `0.98.0`, read from installer
+> `0.3.728` on 2026-11-29.) This page used to say `0.52.0` —
 > the declared **floor** — which was defensible on its own and confusing
 > alongside README and the quickstart, both of which said `0.74.0`. A reader
 > could not tell which number applied to them.
@@ -57,7 +57,7 @@ helm upgrade --install oasgen-provider \
 > `verify_provider_floor_declaration`. What changed is that **no page tells a
 > human to install it**, because the floor is exercised where it cannot rot: the
 > smoke workflow runs a two-arm matrix, `floor / oasgen 0.52.0` and
-> `platform / oasgen 0.74.0`, on every PR. Coverage that depends on somebody
+> `platform / oasgen 0.98.0`, on every PR. Coverage that depends on somebody
 > following a walkthrough is not coverage.
 >
 > **Versions to avoid as of 2026-11-21:** `0.53.0` and `0.54.0` (no managed
