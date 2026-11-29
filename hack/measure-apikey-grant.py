@@ -210,13 +210,15 @@ def fetch_file(paths, tag, min_bytes):
         state = read_result(rc=proc.returncode, stdout=proc.stdout,
                             stderr=proc.stderr, min_bytes=min_bytes)
         if state == "measured":
+            # `bytes` is the length of the RAW response, i.e. what git and the
+            # GitHub UI call the blob size, so a reader can cross-check it. It is
+            # NOT len(body): body is decoded text, and the consumer holds
+            # non-ASCII (em-dashes, 3 bytes each) so its character count is lower
+            # (17276 chars vs 17284 bytes at tag 1.0.1). Counts recorded in
+            # docs/configuration.md before 2026-11-29 are CHARACTER counts.
             body = proc.stdout.decode("utf-8", "replace")
-            # `bytes` is len() of the DECODED text, as every recorded count in
-            # docs/configuration.md is (17276 for the consumer at 0.74.0). The
-            # raw byte length is 8 higher there (non-ASCII comments); changing
-            # the unit would make this run disagree with every number on record.
             return dict(state=state, path=path, body=body,
-                        raw=proc.stdout, bytes=len(body), err=None)
+                        raw=proc.stdout, bytes=len(proc.stdout), err=None)
         states.append(state)
         tried.append("{}: {} rc={} bytes={}".format(
             path, state, proc.returncode, len(proc.stdout)))
@@ -373,6 +375,29 @@ def self_test():
       any("authsecretrbac.go" in a for a in fc))
     t("the fetch asks for RAW, not the JSON envelope", True,
       any("vnd.github.raw" in a for a in fc))
+
+    # THE SIZE UNIT, through fetch_file itself (the one site that produces a size).
+    # SUBJECT: 4 em-dashes (3 bytes, 1 char each) must read 8 higher than the
+    # character count. CONTROL: pure ASCII must read EQUAL in both units, so a
+    # change that merely adds a constant would fail here.
+    class _P:
+        def __init__(self, out):
+            self.returncode, self.stdout, self.stderr = 0, out, b""
+    _real_run = subprocess.run
+    def _fetch_bytes(raw):
+        subprocess.run = lambda *a, **k: _P(raw)
+        try:
+            return fetch_file(PATHS[:1], "x", 10)
+        finally:
+            subprocess.run = _real_run
+    _u = ("package x\n// a \u2014 b \u2014 c \u2014 d \u2014 e\n" + "y" * 40).encode("utf-8")
+    _r = _fetch_bytes(_u)
+    t("non-ASCII input: bytes is the RAW length", len(_u), _r["bytes"])
+    t("non-ASCII input: bytes exceeds the character count by 8", 8,
+      _r["bytes"] - len(_r["body"]))
+    _a = b"package x\n" + b"y" * 60
+    _r = _fetch_bytes(_a)
+    t("pure-ASCII input: bytes equals the character count", len(_r["body"]), _r["bytes"])
 
     # KEYWORD-ONLY, because a positional swap is invisible to every arm here.
     # Measured: swapping `classify(mentions, len(body))` at its call site failed
