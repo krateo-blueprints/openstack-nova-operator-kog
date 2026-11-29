@@ -1276,6 +1276,38 @@ Hence the floor is the contiguous `>= 0.54.1`. `0.53.0` and `0.54.0` are below
 it, so no exception clause is needed to exclude them, and
 `scripts/validate.py` no longer parses one.
 
+**The plumbing dependency is ruled out as the cause.** A grant can change shape
+because a dependency moved rather than because oasgen did, so this was
+checked. The plumbing pin read from each tag's `go.mod` moves: `0.52.0` ->
+`v1.14.2`, `0.54.1` -> `v1.27.0`, `0.74.0` -> `v1.60.0`, `0.98.0`/`0.99.0`/`1.0.0`/`1.0.1`
+-> `v1.102.0`. But `kubeutil/rbacgen/rbacgen.go` is the **same git blob
+(`683dd100...`, 3339 B) at `v1.14.2`, `v1.27.0`, `v1.60.0` and `v1.102.0`**, so
+the `0.53.0` transition is attributable to oasgen's own ClusterRole template
+and not to a dependency bump.
+
+**What the scoped Role actually is.** At plumbing `v1.102.0`,
+`kubeutil/rbacgen/rbacgen.go` lines 44-46 (identical at the other three tags):
+
+```go
+func BuildRoleForSecret(ns, roleName string, secretNames []string, verbs []string) *rbacv1.Role {
+	return BuildRole(ns, roleName, "", "secrets", secretNames, verbs)
+}
+```
+
+That is apiGroups `[""]`, resources `["secrets"]`, verbs get/list/watch, with
+`resourceNames` set to the collected Secret names. The names come from
+`CollectAuthSecretRefs` (`authsecretrbac.go` line 119 at `0.52.0`), which lists
+every instance of the Configuration Kind and, for each path in
+`authSecretRefPaths`, takes the referenced Secret's `name` and `namespace`,
+returning `map[namespace][]secretName`. `SyncAuthSecretRBAC` (line 187) builds
+one Role per Secret namespace, named by `AuthSecretRoleName(gvr)` =
+`<resource>-<group>-<rbacVersion>-authsecrets` (line 54), so Roles are per
+resource and group, not shared across RestDefinitions, and the namespaces are
+those of the CRs' own references. With no Configuration CRs there are no Roles.
+So at `0.52.0` the scoping machinery was fully present and simply never named
+an apiKey Secret, because the path list omitted `apiKey`; the blanket rule
+covered that gap.
+
 **Two bounded gaps, so this is not a complete sweep.** The Go code was **not
 read** at `0.98.0`, `0.99.0` or `1.0.0` (same raw byte size as `0.74.0` and
 `1.0.1`, but **not diffed**). The ClusterRole template was **not read** above
