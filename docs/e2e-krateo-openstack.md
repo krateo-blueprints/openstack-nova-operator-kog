@@ -68,17 +68,21 @@ kubectl delete Instance CR ─▶ rest-dynamic-controller ─▶ Nova ─▶ VM 
   all, that there is no standing blueprint cluster, and that their disposable
   test clusters install core-provider directly and are not installer-managed.
   So the rule is not "it already matches" but: **on an installer-managed
-  cluster use the installer's provider** (installer `0.3.673` pins `0.74.0`,
-  which already satisfies this chart) and **hand-install only on a bare
+  cluster use the installer's provider** (installer `0.3.728` pins `0.98.0`, read 2026-11-29;
+  `0.3.673` pinned `0.74.0` when this was first written — both satisfy this chart) and **hand-install only on a bare
   cluster**. Check which you have before running anything — see the box below
   the commands:
   ```bash
+  # SKIP both commands if oasgen-provider is already installed at a NEWER version
+  # than 0.98.0: it is cluster-scoped and shared, and re-running this would
+  # downgrade it for every other Krateo component. Match the installer's pin;
+  # never lower it.
   helm upgrade --install oasgen-provider-crds \
     oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
-    --version 0.74.0 -n krateo-system --create-namespace --wait
+    --version 0.98.0 -n krateo-system --create-namespace --wait
   helm upgrade --install oasgen-provider \
     oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
-    --version 0.74.0 -n krateo-system --wait
+    --version 0.98.0 -n krateo-system --wait
   ```
 
 > [!IMPORTANT]
@@ -90,10 +94,12 @@ kubectl delete Instance CR ─▶ rest-dynamic-controller ─▶ Nova ─▶ VM 
 > absent at `0.52.0`, and 0 the other way** (measured 2026-11-18) — so naming
 > an older version can only lower it, and pruning is silent with a green apply.
 >
-> The commands above install `0.74.0`, which is what the Krateo installer at
-> release `0.3.673` pins, so they no longer downgrade a platform cluster. What
-> they *can* still downgrade is a cluster running something **newer than
-> `0.74.0`**, and that case is exactly as silent. This chart needs a provider
+> The commands above install `0.98.0`, which is what the Krateo installer at
+> release `0.3.728` pins (read 2026-11-29), so on a platform cluster they change
+> nothing. **If the provider is already installed at a newer version, skip
+> them** — the provider is cluster-scoped and shared, and installing `0.98.0`
+> over a newer one downgrades it for every other Krateo component in the
+> cluster. The installer's pin is the number to match and never to lower. This chart needs a provider
 > **at or above** `0.54.1`, not one at exactly `0.54.1`, so an existing newer
 > provider is already correct. The one-command preflight, the measured list and
 > the one thing about it that has NOT been measured are in
@@ -103,7 +109,7 @@ kubectl delete Instance CR ─▶ rest-dynamic-controller ─▶ Nova ─▶ VM 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
 > oasgen-provider appVersion `0.10.0`, which predates `apiKey` support and will
 > reject this chart's security scheme. `apiKey` arrived in **0.19.0**, but the
-> floor is **0.54.1** and the commands above install the platform's `0.74.0` -
+> floor is **0.54.1** and the commands above install the platform's `0.98.0` -
 > see the security note in [configuration](./configuration.md).
 
 - `kubectl` pointed at the cluster, plus the OpenStack CLI (this guide runs

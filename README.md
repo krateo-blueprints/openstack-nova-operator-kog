@@ -57,12 +57,16 @@ request path. See [docs/architecture.md](docs/architecture.md).
 KOG's `oasgen-provider` must already be in the cluster:
 
 ```bash
+# SKIP both commands if oasgen-provider is already installed at a NEWER version
+# than 0.98.0: it is cluster-scoped and shared, and re-running this would
+# downgrade it for every other Krateo component. Match the installer's pin;
+# never lower it.
 helm upgrade --install oasgen-provider-crds \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
-  --version 0.74.0 -n krateo-system --create-namespace --wait
+  --version 0.98.0 -n krateo-system --create-namespace --wait
 helm upgrade --install oasgen-provider \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
-  --version 0.74.0 -n krateo-system --wait
+  --version 0.98.0 -n krateo-system --wait
 ```
 
 > [!IMPORTANT]
@@ -74,19 +78,22 @@ helm upgrade --install oasgen-provider \
 > absent at `0.52.0`, and 0 the other way** (measured 2026-11-18) — so naming
 > an older version can only lower it, and pruning is silent with a green apply.
 >
-> The commands above install `0.74.0`, which is what the Krateo installer at
-> release `0.3.673` pins, so they no longer downgrade a platform cluster. What
-> they *can* still downgrade is a cluster running something **newer than
-> `0.74.0`**, and that case is exactly as silent. The one-command preflight, the
+> The commands above install `0.98.0`, which is what the Krateo installer at
+> release `0.3.728` pins (read 2026-11-29), so on a platform cluster they change
+> nothing. **If the provider is already installed at a NEWER version than
+> `0.98.0`, skip this step**: it is cluster-scoped and shared, so naming `0.98.0`
+> there downgrades it for every other Krateo component, and that is exactly as
+> silent. The installer's pin is the number to match and never to lower; if it
+> moves ahead of this page, it is this page that is stale. The one-command preflight, the
 > measured list and the one thing about it that has NOT been measured are in
 > [configuration](docs/configuration.md#installing-this-pin-onto-a-cluster-that-already-has-a-provider).
 > On a cluster you created yourself moments ago there is nothing to check.
 >
 > **The snippet version and the floor are two different claims, deliberately.**
-> The platform ships `0.98.0` (Krateo installer `0.3.728`, read 2026-11-29), and
-> that is the version the smoke `platform` arm exercises alongside the `floor`
-> arm; the snippet above still names `0.74.0` (a separate, tracked change). The
-> floor below is the oldest provider this chart is correct on. A cluster already holding anything in the declared range is fine
+> The platform ships `0.98.0` (Krateo installer `0.3.728`, read 2026-11-29); the
+> snippet above installs it, and the smoke `platform` arm exercises it alongside
+> the `floor` arm. The floor below is the oldest provider this chart is correct
+> on. A cluster already holding anything in the declared range is fine
 > as it stands — the floor is a minimum, not a target.
 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
