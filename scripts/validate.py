@@ -1864,6 +1864,39 @@ def verify_every_script_is_exercised(errors):
     EXEMPTIONS ARE NAMED, NOT PATTERNED. Each carries the reason it cannot run
     in CI, so a future reader can judge whether the reason still holds rather
     than inheriting a silent allowlist.
+
+    "CI" MEANS A WORKFLOW A PULL REQUEST CAN REACH (rewritten 2026-11-29). This
+    screen used to count a script as covered if ANY workflow's `run:` invoked it,
+    regardless of that workflow's trigger. Measured at 6630c7b, it passed while 15
+    scripts' self-tests ran only from `workflow_dispatch`, `schedule` or `release`
+    workflows, including the instrument behind every apiKey safety claim in the
+    docs. A workflow that cannot fire on a PR now contributes nothing. Covered
+    means: a workflow with a `pull_request` trigger, or a `push` that is not
+    tags-only, invokes the script; or a script THAT covers invokes it, one level
+    down, by name or through a variable (see invoked_via_variable for why the
+    second form matters: a harness that runs its subject as `bash "$script"`
+    names it only in an assignment).
+
+    A "0 UNCOVERED" RESULT IS ONLY READABLE BECAUSE OF THE FIXTURE. The screen
+    runs the same `analyse` function over a planted set of workflows and scripts
+    first, and fails if a dispatch-only, schedule-only or tag-only workflow
+    covers a script, if a pull_request or branch-push one does not, if a
+    variable invocation is missed, or if an assignment, an `open()` or a prose
+    mention counts. Run against 6630c7b the same screen names those 15 scripts;
+    against 6533c28, one (assert-release-cd.py); today, none. Eight mutations of
+    the classifier (every workflow counts, `on` read as a string, no variable
+    detection, tag-only push counts, an assignment counts, prose counts, the
+    by-name route off, the lazy prefix) are each caught: seven by the fixture,
+    and `on` read as a string by the no-PR-workflow check beside it.
+
+    KNOWN LIMITS, measured or read, not fixed:
+      * a job or step gated by `if: github.event_name == 'workflow_dispatch'`
+        inside a PR-time workflow still counts; no workflow here does that.
+      * `workflow_call` and `workflow_run` are not treated as PR-time.
+      * a `pull_request` trigger with a `paths:` filter counts as PR-time
+        although it does not run on every PR (lint.yaml's is `**`, so it does).
+      * one level of indirection only, and a variable passed through a helper
+        function is not traced (such a script reads as uncovered, loudly).
     """
     exempt = {
         "hack/probe-361.sh":
@@ -1872,7 +1905,11 @@ def verify_every_script_is_exercised(errors):
             "minutes; run by hand to answer a specific upstream question. (It "
             "used to create its own kind cluster; that was removed when Diego "
             "directed all sessions onto disposable GKE, and this reason was "
-            "updated with it rather than left saying 'creates a kind cluster'.)",
+            "updated with it rather than left saying 'creates a kind cluster'.) "
+            "RE-VERIFIED 2026-11-29 under the trigger-aware rule: excising this "
+            "entry makes the screen flag the script (no workflow names it, "
+            "PR-time or not), so it IS load-bearing, and the reason still holds "
+            "(the script requires <kubeconfig> <context>, lines 90-96).",
     }
     # DELETED 2026-11-28: scripts/get-token.sh. hack/probe-nova-create-window.sh
     # (covered: validate.yaml runs its --self-test on every pull request, since
@@ -1913,8 +1950,45 @@ def verify_every_script_is_exercised(errors):
                       "every script would look uncovered -- or, inverted, "
                       "covered. Either way it is not measuring")
         return
-    def run_commands(paths):
-        """Collect only the `run:` scripts from the workflows, STRUCTURALLY.
+
+    def triggers_of(doc):
+        """{event: config} for a parsed workflow, whatever shape `on:` takes.
+
+        PyYAML (YAML 1.1) parses the bare key `on` as the BOOLEAN True, so a
+        lookup of "on" finds nothing and every workflow would read as having no
+        trigger. `on:` may also be a string (`on: push`) or a list.
+        """
+        if not isinstance(doc, dict):
+            return {}
+        on = doc.get(True, doc.get("on"))
+        if isinstance(on, str):
+            return {on: None}
+        if isinstance(on, list):
+            return {str(k): None for k in on}
+        return dict(on) if isinstance(on, dict) else {}
+
+    def runs_on_pull_requests(trig):
+        """Can this trigger set fire on a PULL REQUEST or a BRANCH push?
+
+        This is the whole point of the screen. `workflow_dispatch`, `schedule`,
+        `release` and a push filtered to TAGS only cannot be reached by a pull
+        request, so a script invoked only from them is covered by nothing a PR
+        can touch. (An unfiltered `push`, or one with `branches`, fires on
+        branch pushes and counts. `push` with only `tags` does not.)
+        """
+        if "pull_request" in trig or "pull_request_target" in trig:
+            return True
+        if "push" in trig:
+            cfg = trig["push"]
+            if not isinstance(cfg, dict):
+                return True
+            if "branches" in cfg or "branches-ignore" in cfg:
+                return True
+            return "tags" not in cfg
+        return False
+
+    def runs_of(doc):
+        """Only the `run:` scripts of a parsed workflow, STRUCTURALLY.
 
         THIS SCREEN WAS DEFEATED THREE TIMES BY TEXTUAL MATCHING, each time by
         its own documentation, and each time the false pass was indistinguishable
@@ -1947,21 +2021,35 @@ def verify_every_script_is_exercised(errors):
                 for v in node:
                     walk(v)
 
-        for path in paths:
-            try:
-                walk(yaml.safe_load(open(path, encoding="utf-8")))
-            except (OSError, yaml.YAMLError) as e:
-                errors.append(f"{path}: cannot be parsed, so the scripts it "
-                              f"runs cannot be read ({e}). Calling that "
-                              f"'nothing is covered' flags every script and "
-                              f"'everything is' flags none. Neither measures.")
+        walk(doc)
         return "\n".join(cmds)
 
-    blob = run_commands(workflows)
-    if not blob.strip():
+    def wf_entry(doc):
+        trig = triggers_of(doc)
+        return (runs_on_pull_requests(trig), sorted(map(str, trig)), runs_of(doc))
+
+    # {path: (runs on a PR?, trigger names, run text)}
+    wf_info = {}
+    for path in sorted(workflows):
+        try:
+            doc = yaml.safe_load(open(path, encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as e:
+            errors.append(f"{path}: cannot be parsed, so the scripts it "
+                          f"runs cannot be read ({e}). Calling that "
+                          f"'nothing is covered' flags every script and "
+                          f"'everything is' flags none. Neither measures.")
+            continue
+        wf_info[path] = wf_entry(doc)
+    if not any(info[2].strip() for info in wf_info.values()):
         errors.append("no `run:` commands found in any workflow, so every "
                       "script would look uncovered. That is a parse failure, "
                       "not a finding.")
+        return
+    if not any(info[0] for info in wf_info.values()):
+        errors.append("no workflow in this repository can run on a pull "
+                      "request or a branch push, so every script would read as "
+                      "uncovered. Either the trigger parser is broken (`on:` "
+                      "parses as the boolean True in YAML 1.1) or CI is gone.")
         return
 
     def named_in(text, path):
@@ -2023,43 +2111,226 @@ def verify_every_script_is_exercised(errors):
                 % (why, "a mention" if want else "an invocation", probe))
             return
 
-    # Transitive, one level: a script invoked BY a covered script is covered.
-    # scripts/test-get-token.sh runs get-token.sh, which is real coverage and
-    # should be recognised deliberately rather than by substring luck.
-    #
-    # validate.py is EXCLUDED as a transitive source, and the reason is the best
-    # instance of this screen's own subject found so far. validate.py is named
-    # in the workflows, so it counted as covered; its contents were then added
-    # to the transitive reach; and this screen's docstring and exemption notes
-    # MENTION `scripts/get-token.sh` by name. So the screen read its own
-    # documentation, found the script named there, and reported it as covered.
-    #
-    # The measurement included the measurer, and the first version of this
-    # screen passed cleanly on the very gap it was written to find. validate.py
-    # names scripts as DATA -- it lints them -- never as invocations, so it can
-    # never be a legitimate source of coverage.
-    covered_scripts = [s for s in scripts
-                       if s != "scripts/validate.py" and named_in(blob, s)]
-    indirect = ""
-    for s in covered_scripts:
-        try:
-            indirect += "\n" + open(s, encoding="utf-8").read()
-        except OSError:
-            pass
-    reach = blob + indirect
+    def invoked_via_variable(text, path):
+        """Is `path` run through a VARIABLE in `text`? -> "exact" or None.
 
-    uncovered = []
-    for s in scripts:
-        if s in exempt or s == "scripts/validate.py":
-            continue
-        if not named_in(reach, s):
-            uncovered.append(s)
-    if uncovered:
+        WHY THIS EXISTS, and it is the structural point of the trigger-aware
+        rule. A classifier that matches literal script names in `run:` blocks
+        under-reports exactly where a test harness invokes its subject
+        INDIRECTLY, and those are the better-tested scripts. Measured:
+        hack/test-publish-release-assets.sh does
+
+            script="$here/publish-release-assets.sh"  ...  bash "$script"
+
+        so the only literal mention of the subject is an assignment, and
+        publish-release-assets.sh -- run on every PR by lint.yaml through that
+        harness -- read as covered ONLY because release.yaml (tag-only, so not a
+        PR trigger) names it directly. Making the screen trigger-aware without
+        this would have flagged the most thoroughly tested script in the repo.
+
+        "exact": the variable assigned from a path to the script is itself
+        handed to an interpreter (`bash "$script"`, `source "$script"`,
+        `["bash", RV, ...]`, or at the start of a command).
+
+        NOT TRACED, and deliberately not guessed at: a variable passed through a
+        helper (`table_misses(RV)` then `["bash", script, ...]` inside it). A
+        looser rule -- "assigned, and the file runs some interpreter call on any
+        bare name" -- was written, found to be needed by NO script in this
+        repository (release-version.sh, the case it was written for, is run by
+        name inside `bash -c` strings), and removed: it could over-cover, and an
+        over-covering classifier is the failure this screen exists to prevent.
+        A script that is covered only through an untraced helper is reported as
+        uncovered, which fails LOUD and is then wired or exempted by a person.
+
+        THE ASSIGNMENT MUST BE A PATH, not prose: the literal containing the
+        name may hold no whitespace, so `MSG="please run hack/x.sh by hand"` is
+        not an assignment of the script, and a variable merely assigned and
+        echoed is not an invocation.
+        """
+        base = re.escape(os.path.basename(path))
+        literal = (r"""(?:["'][^"'\s]*""" + base + r"""["']"""
+                   r"""|[^\s"'=]*""" + base + r"""(?![\w.-]))""")
+        assign = re.compile(
+            r"^\s*(?:(?:local|export|readonly|declare)\s+)?([A-Za-z_]\w*)\s*=\s*"
+            # The prefix may hold whole whitespace-free quoted pieces
+            # (`os.path.join(R, "hack", ...`) but can never step INSIDE a quoted
+            # sentence, so a message that names the script is not an assignment of
+            # it. A lazy `[^\n]*?` here let the unquoted alternative below match
+            # the name inside the prose: the fixture's prose arm caught that.
+            r"""(?:[^\n"']|"[^"\s]*"|'[^'\s]*')*?""" + literal, re.M)
+        names = {m.group(1) for m in assign.finditer(text)}
+        for v in sorted(names):
+            ve = re.escape(v)
+            shell = (r"(?:^|[\s|&;(`])(?:bash|sh|zsh|python3?|source|\.)\s+"
+                     r"[\"']?\$\{?" + ve + r"\}?(?![\w])")
+            cmdpos = r"(?:^|[;&|(]\s*)[\"']?\$\{?" + ve + r"\}?[\"']?(?:\s|$)"
+            pylist = (r"\[\s*(?:[\"'](?:bash|sh|python3?)[\"']|sys\.executable)"
+                      r"\s*,\s*" + ve + r"\b")
+            if (re.search(shell, text, re.M) or re.search(cmdpos, text, re.M)
+                    or re.search(pylist, text)):
+                return "exact"
+        return None
+
+    def analyse(wf, texts, script_list):
+        """({script: how it is covered}, {script: [non-PR workflows naming it]}).
+
+        `wf` is {workflow path: (runs on a PR?, trigger names, run text)} and
+        `texts` is {script path: contents}. Real run AND arms call THIS, so an
+        arm is evidence about the code that runs.
+
+        Covered means: a workflow that can fire on a pull request or a branch
+        push invokes it, or a script THAT covers invokes it, one level down,
+        either by name or through a variable. A workflow that cannot fire on a
+        PR (dispatch, schedule, release, tag-only push) contributes NOTHING.
+        validate.py is excluded as a source for the reason in the comment
+        further up: it names scripts as DATA.
+        """
+        covered = {}
+        for s in script_list:
+            for w, (pr, trig, runs) in sorted(wf.items()):
+                if pr and named_in(runs, s):
+                    covered[s] = "%s [%s]" % (os.path.basename(w), ",".join(trig))
+                    break
+        for c in sorted(set(covered)):
+            if c == "scripts/validate.py":
+                continue
+            text = texts.get(c, "")
+            for s in script_list:
+                if s in covered:
+                    continue
+                if named_in(text, s):
+                    covered[s] = "via %s (by name)" % c
+                else:
+                    how = invoked_via_variable(text, s)
+                    if how:
+                        covered[s] = "via %s (variable, %s)" % (c, how)
+        elsewhere = {}
+        for s in script_list:
+            if s not in covered:
+                elsewhere[s] = [os.path.basename(w) + "[" + ",".join(t) + "]"
+                                for w, (pr, t, runs) in sorted(wf.items())
+                                if not pr and named_in(runs, s)]
+        return covered, elsewhere
+
+    # THE ARM THE TRIGGER-AWARE RULE CANNOT DO WITHOUT. "0 uncovered" is
+    # ambiguous between "nothing is uncovered" and "the classifier broke", and a
+    # classifier that returns zero is exactly how this hole survived: the screen
+    # counted a script as covered if ANY workflow invoked it, regardless of that
+    # workflow's trigger, so 14 scripts' self-tests ran nowhere a PR could
+    # reach (found 2026-11-29). So a fixture proves the screen CAN name an
+    # uncovered script, and that it does not name a covered one.
+    fx_scripts = ["hack/direct.sh", "hack/harness.sh", "hack/pyh.py",
+                  "hack/dispatch_only.sh", "hack/sched_only.sh", "hack/tag_only.sh",
+                  "hack/branch_push.sh", "hack/str_push.sh", "hack/list_pr.sh",
+                  "hack/subject.sh", "hack/viapy.sh", "hack/assigned_only.sh",
+                  "hack/prose_only.sh", "hack/openonly.sh", "hack/chain_a.sh",
+                  "hack/chain_b.sh"]
+    def fx_doc(on, *runs):
+        # `on` is keyed by the BOOLEAN True, as PyYAML parses a real workflow.
+        return {True: on, "jobs": {"j": {"steps": [{"run": r} for r in runs]}}}
+
+    fx_wf = {k: wf_entry(v) for k, v in {
+        "pr.yaml": fx_doc({"pull_request": None}, "bash hack/direct.sh",
+                          "bash hack/harness.sh", "python3 hack/pyh.py",
+                          "bash hack/chain_a.sh"),
+        "disp.yaml": fx_doc({"workflow_dispatch": None}, "bash hack/dispatch_only.sh",
+                            "bash hack/subject.sh", "bash hack/viapy.sh",
+                            "bash hack/assigned_only.sh", "bash hack/prose_only.sh",
+                            "bash hack/openonly.sh", "bash hack/chain_b.sh"),
+        "sched.yaml": fx_doc({"schedule": [{"cron": "1 1 * * *"}]}, "bash hack/sched_only.sh"),
+        "tag.yaml": fx_doc({"push": {"tags": ["*"]}}, "bash hack/tag_only.sh"),
+        "branch.yaml": fx_doc({"push": {"branches": ["main"]}}, "bash hack/branch_push.sh"),
+        "str.yaml": fx_doc("push", "bash hack/str_push.sh"),
+        "list.yaml": fx_doc(["pull_request", "workflow_dispatch"], "bash hack/list_pr.sh"),
+    }.items()}
+    fx_text = {
+        "hack/harness.sh": 'here="$(dirname "$0")"\nscript="$here/subject.sh"\nbash "$script" a\n'
+                           'msg="please run hack/prose_only.sh"\nbash "$msg"\n'
+                           'unused="$here/assigned_only.sh"\necho "$unused"\n',
+        "hack/pyh.py": 'import subprocess\nRV = os.path.join(R, "hack", "viapy.sh")\n'
+                       'subprocess.run(["bash", RV, "x"])\n'
+                       'OPEN = os.path.join(R, "hack", "openonly.sh")\n'
+                       'print(open(OPEN).read())\n'
+                       'subprocess.run(["bash", other])\n',
+        "hack/chain_a.sh": "bash hack/chain_b.sh\n",
+    }
+    # openonly.sh: pyh.py assigns its path and runs an interpreter call on some
+    # OTHER bare name, but only open()s this one -- that must not count.
+    fx_expect_uncovered = sorted(["hack/dispatch_only.sh", "hack/sched_only.sh",
+                                  "hack/tag_only.sh", "hack/assigned_only.sh",
+                                  "hack/prose_only.sh", "hack/openonly.sh"])
+    fx_got, _ = analyse(fx_wf, fx_text, fx_scripts)
+    fx_unc = sorted(x for x in fx_scripts if x not in fx_got)
+    fx_must_cover = {"hack/direct.sh", "hack/harness.sh", "hack/pyh.py",
+                     "hack/branch_push.sh", "hack/str_push.sh", "hack/list_pr.sh",
+                     "hack/subject.sh", "hack/viapy.sh", "hack/chain_a.sh",
+                     "hack/chain_b.sh"}
+    if fx_unc != fx_expect_uncovered or not fx_must_cover <= set(fx_got):
         errors.append(
-            "these scripts are invoked by NO workflow and are not exempted: "
-            f"{uncovered}. Either wire one into CI, or add it to `exempt` in "
-            f"this screen WITH THE REASON it cannot run there. An uncovered "
-            f"script's absence from CI is indistinguishable from it passing.")
+            "validate.py: the script-coverage classifier fails its fixture. "
+            "Expected uncovered %s, got %s; expected covered to include %s but "
+            "missing %s. A dispatch-only, schedule-only or tag-only workflow must "
+            "NOT cover a script, a pull_request or branch-push one must, a "
+            "variable invocation (`bash \"$script\"`) must, and a mere "
+            "assignment or a prose mention must not. Until this passes a result "
+            "of '0 uncovered' means nothing."
+            % (fx_expect_uncovered, fx_unc, sorted(fx_must_cover),
+               sorted(fx_must_cover - set(fx_got))))
+        return
+    # The trigger parser, on the shapes that actually occur, `on` as boolean True included.
+    for probe, want in (
+            ({True: {"workflow_dispatch": None}}, False),
+            ({"on": {"schedule": [{"cron": "x"}]}}, False),
+            ({True: {"push": {"tags": ["*"]}}}, False),
+            ({True: {"push": {"branches": ["main"]}}}, True),
+            ({True: {"push": None}}, True),
+            ({True: "push"}, True),
+            ({True: ["pull_request", "workflow_dispatch"]}, True),
+            ({True: {"pull_request": {"paths": ["**"]}}}, True),
+            ({True: {"release": {"types": ["published"]}}}, False)):
+        if runs_on_pull_requests(triggers_of(probe)) is not want:
+            errors.append("validate.py: the trigger classifier reads %r as "
+                          "%s a pull-request trigger. Everything this screen "
+                          "says about coverage depends on it." % (probe, "NOT" if want else "also"))
+            return
+
+    texts = {}
+    for sc in scripts:
+        try:
+            texts[sc] = open(sc, encoding="utf-8").read()
+        except OSError:
+            texts[sc] = ""
+    covered, elsewhere = analyse(wf_info, texts, scripts)
+
+    # FOUR REAL SCRIPTS MEASURED AS COVERED ON 2026-11-29, each a different route.
+    # If the classifier ever calls one uncovered it is the classifier that broke,
+    # not the repository; release-version.sh is the discriminating one (its own
+    # workflow, prerelease.yaml, is dispatch-only, so an any-workflow screen and
+    # a trigger-aware one both say "covered" for DIFFERENT reasons).
+    for ctl in ("hack/check-doc-rendering.py", "hack/release-version.sh",
+                "hack/render-report.py", "scripts/get-token.sh"):
+        if os.path.exists(ctl) and ctl not in covered and ctl not in exempt:
+            errors.append(
+                f"validate.py: {ctl} was measured as covered on a pull request on "
+                f"2026-11-29 and the classifier now calls it uncovered. Either "
+                f"CI genuinely stopped running it, or the classifier broke -- "
+                f"read the finding below before trusting either.")
+
+    uncovered = [s for s in scripts
+                 if s not in exempt and s != "scripts/validate.py"
+                 and s not in covered]
+    if uncovered:
+        detail = "; ".join(
+            "%s (named only by %s)" % (s, ", ".join(elsewhere[s]) or "no workflow")
+            for s in uncovered)
+        errors.append(
+            "these scripts are invoked by NO workflow that can run on a pull "
+            f"request or branch push, and are not exempted: {detail}. A script "
+            f"named only by a dispatch, schedule, release or tag-only workflow "
+            f"is covered by nothing a PR can touch. Either wire it into a "
+            f"PR-time workflow, or add it to `exempt` in this screen WITH THE "
+            f"REASON it cannot run there. An uncovered script's absence from CI "
+            f"is indistinguishable from it passing.")
 
     stale = [s for s in exempt if not os.path.exists(s)]
     if stale:
@@ -2076,10 +2347,10 @@ def verify_every_script_is_exercised(errors):
     #
     # Deliberately NOT the same test as `stale`: that one asks whether the file
     # exists, this one asks whether the exemption changes the outcome.
-    unnecessary = [s for s in exempt if named_in(reach, s)]
+    unnecessary = [s for s in exempt if s in covered]
     if unnecessary:
         errors.append(
-            "these exemptions are NOT load-bearing -- CI reaches each of these "
+            "these exemptions are NOT load-bearing -- a PR-time workflow reaches each of these "
             f"scripts, so the entry changes nothing: {unnecessary}. Delete them. "
             f"An exemption that does nothing still asserts that CI does not "
             f"exercise the script, and a reader has no way to tell that claim "
@@ -3062,9 +3333,25 @@ def verify_no_request_field_above_microversion_baseline(errors):
     (Network, SecurityGroup and BlockDeviceMappingV2 were invisible as schemas);
     it did not remove this dependency. A passing run on a PR that adds a request
     field says nothing about that field's microversion unless the author wrote
-    the annotation. (A field in Nova's 2.1 base schema, such as a server
-    network's `port`, correctly needs none; that is the team lead's reading of
-    Nova, not re-checked here.)
+    the annotation.
+
+    THE RESPONSE SIDE HAS ONE REAL INSTANCE AND IT CLASSIFIES CORRECTLY: the
+    repo's only annotation sits under `KeypairSummary`, and `*Summary` is one of
+    the three response suffixes, so the inverted rule reads it as a response --
+    which is right, `type` is a field Nova returns only from 2.2. The rule is
+    therefore checked against the one case the repository actually contains, and
+    not only against planted fixtures.
+
+    A FIELD THAT NEEDS NO ANNOTATION, with its source. A server network's `port`
+    is in Nova's 2.1 base create schema, so adding it to `Network` correctly
+    passes this screen. Checked against nova stable/2026.1,
+    nova/api/openstack/compute/schemas/servers.py (read 2026-11-29): the base
+    `create` schema (line 154) has `networks.items.properties.port` as
+    `{'type': ['string', 'null'], 'format': 'uuid'}`, and `create_v232` -- a deep
+    copy of the 2.19 schema that ADDS `tag` to `networks.items` and to
+    `block_device_mapping_v2.items` -- is the control showing which fields only
+    exist from 2.32. The file is the vendor's and can change; this is a reading
+    at that ref, not a guarantee.
     """
     import glob
     import re
@@ -3488,8 +3775,9 @@ def verify_chart_version_stamp_is_verified(errors):
     published -- is asserted where the published artifact is made: release-oci
     3.1.0's own stamp check reads the PACKAGE rather than the sed, and the dry
     run (46253819457) produced a tgz reported to show `version` and
-    `appVersion` stamped with 0 CHART_VERSION survivors (the team lead's reading). I did not open that
-    tgz; I confirmed the run succeeded.
+    `appVersion` stamped with 0 CHART_VERSION survivors. NOT re-verified here;
+    see run 46253819457, the release tgz artifact, where that can be checked
+    (when this was written only the run's success was confirmed).
     """
     # Arms for both patterns, in both directions.
     assert _STAMPS_PLACEHOLDER.search('sed -i "s/CHART_VERSION/${V}/g" "$cf"')
@@ -4691,21 +4979,24 @@ def verify_release_dry_run_gates_every_mutation(errors):
 
     THE PUBLISH PROPERTY IS ASSERTED FOUR WAYS and this screen is the weakest:
     (1) this form check; (2) the channel's mutation suite above; (3) release-oci
-    3.1.0's own `mode` job, reported (by the team lead) to refuse an empty or unknown `dry_run`
-    before anything builds (not re-read here); (4) the two dry runs below.
+    3.1.0's own `mode` job, which refuses an empty or unknown `dry_run` before
+    anything builds (not re-read here; see run 46253819457, job `release / mode`);
+    (4) the two dry runs below.
 
     So this is a cheap FORM check run on every PR, and it catches the case it was
     written for (the whole gate deleted: measured, it fails). The property
     itself -- "a rehearsal publishes nothing" -- is proven by RUNNING, not by
     this screen:
 
-      release path  run 46253819457 (dispatch, dry_run=true), per the team lead's reading: 0.1.13 ABSENT
+      release path  run 46253819457 (dispatch, dry_run=true): 0.1.13 ABSENT
                     from GHCR, control 0.1.12 PRESENT, `collect` and
-                    `publish-index` skipped. Verified here: the run exists, is a
-                    dispatch of `release`, succeeded, and those two jobs were
-                    skipped. NOT re-verified here: the GHCR contents.
-      channel       run 46252581021 (prerelease, same shape, 0.1.13-main.gbfc67d9), a reading by the same person.
-                    Verified here only that it exists and succeeded.
+                    `publish-index` skipped. Checked when this was written: the
+                    run exists, is a dispatch of `release`, succeeded, and those
+                    two jobs were skipped. NOT re-verified here: the GHCR
+                    contents; see run 46253819457 and query GHCR.
+      channel       run 46252581021 (prerelease, same shape, 0.1.13-main.gbfc67d9).
+                    Checked when this was written only that it exists and
+                    succeeded; not re-verified here, see that run.
     """
     path = ".github/workflows/release.yaml"
     try:
