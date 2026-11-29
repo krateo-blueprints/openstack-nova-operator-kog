@@ -396,6 +396,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # THROWAWAY MUTATION: append a default to one real field line.
+          sed -i '0,/ type=string$/s// type=string default='"'"'injected'"'"'/' /tmp/crd-shape.txt
+          grep -c "default='injected'" /tmp/crd-shape.txt
           python3 hack/crd-shape-diff.py ci \
             --arm "${{ matrix.arm }}" \
             --head-version "${{ matrix.oasgen }}" \
