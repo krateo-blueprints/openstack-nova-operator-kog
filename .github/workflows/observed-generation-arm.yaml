@@ -1,0 +1,124 @@
+name: observed-generation-arm
+
+# THE NEGATIVE CONTROL FOR oasgen-provider's status.observedGeneration (#1003,
+# first released in 1.3.0). See hack/probe-observed-generation.sh for the full
+# argument; in one paragraph: a converging cluster destroys this evidence because
+# its CRs pass through the never-converged state in seconds and leave it. Ours
+# are applied against the unroutable https://nova.invalid, so they never converge
+# and never leave. On such a CR the key must be ABSENT -- not present-and-zero --
+# and nothing may stamp it. A stamped generation falsifies the convergence gate on
+# the main Observe path, which has no mutation coverage upstream.
+#
+# DISPATCH ONLY, AND IT MUST STAY THAT WAY. The required status contexts on main
+# are exactly `validate` and `smoke`. This must never become a third: it would
+# block every PR until someone widened branch protection. Its offline
+# `--self-test` runs in validate.yaml, where a pull request can reach it; the
+# cluster arm runs here, on a runner, never on the shared laptop.
+on:
+  workflow_dispatch:
+    inputs:
+      oasgen:
+        description: "oasgen-provider version. Must be >= 1.3.0, the first release that carries the stamp; below it ABSENT is trivially true and measures nothing."
+        required: false
+        default: "1.3.0"
+      window:
+        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0)."
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+env:
+  NS: krateo-system
+
+jobs:
+  observed-generation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OASGEN_VERSION: ${{ inputs.oasgen }}
+      PROBE_WINDOW: ${{ inputs.window }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ogprobe
+          # Pinned, copied from the sibling arms: kind-action's default node is
+          # older than the kubeVersion oasgen-provider-crds accepts.
+          node_image: kindest/node:v1.36.1
+
+      - name: The classifier, verdict and manifest, before any cluster reading
+        run: bash hack/probe-observed-generation.sh --self-test
+
+      - name: Refuse a version below the feature under test
+        run: |
+          set -euo pipefail
+          python3 - "$OASGEN_VERSION" <<'PY'
+          import sys
+          def v(t): return tuple(int(x) for x in t.split("."))
+          if v(sys.argv[1]) < (1, 3, 0):
+              print("::error::oasgen %s predates 1.3.0, which carries the observedGeneration "
+                    "stamp. ABSENT would be trivially true there and would read as a "
+                    "finding about the gate." % sys.argv[1])
+              raise SystemExit(1)
+          print("oasgen %s >= 1.3.0, so the stamp exists to be withheld" % sys.argv[1])
+          PY
+
+      - name: Install oasgen-provider
+        run: |
+          set -euo pipefail
+          helm upgrade --install oasgen-provider-crds \
+            oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
+            --version "$OASGEN_VERSION" -n "$NS" --create-namespace --wait
+          helm upgrade --install oasgen-provider \
+            oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
+            --version "$OASGEN_VERSION" -n "$NS" --wait --timeout 10m
+
+      # THE VERSION IS PROVEN, NOT ASSUMED. A run that silently used another
+      # version measures nothing, so the installed chart is read back from helm
+      # and compared; a mismatch fails here, before any reading exists.
+      - name: Prove which oasgen-provider is installed
+        run: |
+          set -euo pipefail
+          helm list -n "$NS" -o json > /tmp/helm-list.json
+          for rel in oasgen-provider-crds oasgen-provider; do
+            got=$(jq -r --arg r "$rel" '.[] | select(.name==$r) | .chart' /tmp/helm-list.json)
+            echo "INSTALLED: release=$rel chart=$got"
+            [ "$got" = "$rel-$OASGEN_VERSION" ] || { echo "::error::$rel is '$got', expected '$rel-$OASGEN_VERSION'"; exit 1; }
+          done
+          echo "OASGEN-VERSION-PROVEN: oasgen-provider-$OASGEN_VERSION"
+
+      - name: Install this chart against the unroutable endpoint
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/stage
+          cp -R ./chart /tmp/stage/chart
+          sed "s/CHART_VERSION/0.0.0-ci/g" ./chart/Chart.yaml > /tmp/stage/chart/Chart.yaml
+          if grep -q CHART_VERSION /tmp/stage/chart/Chart.yaml; then echo "stamp failed"; exit 1; fi
+          helm upgrade --install nova /tmp/stage/chart -n "$NS" \
+            --set nova.url=https://nova.invalid/v2.1/p --wait --timeout 5m
+          kubectl -n "$NS" wait restdefinitions.ogen.krateo.io --all --for=condition=Ready --timeout=420s
+
+      - name: Create real CRs, read status at two instants, judge presence
+        run: |
+          set -uo pipefail
+          rc=0
+          bash hack/probe-observed-generation.sh "$HOME/.kube/config" kind-ogprobe "$NS" || rc=$?
+          case "$rc" in
+            0) echo "::notice::ABSENT everywhere at oasgen $OASGEN_VERSION, control holding: the gate held and nothing wrote a literal 0" ;;
+            1) echo "::error::FINDING -- observedGeneration is PRESENT on a CR that never converged. LITERAL-ZERO and STAMPED are different defects; read the table." ;;
+            3) echo "::error::VOID -- a control or precondition failed, so nothing was measured. That is not a pass." ;;
+            *) echo "::error::unexpected exit $rc" ;;
+          esac
+          exit "$rc"
+
+      - name: What the controllers logged and their resync, whatever the verdict
+        if: always()
+        run: |
+          set -uo pipefail
+          kubectl -n "$NS" get deploy -o name || true
+          kubectl -n "$NS" get deploy -o yaml | grep -i resync || echo "no resync flag in any deployment spec"
+          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 flavor-controller || true)
+          [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=80 || echo "no flavor controller found"
