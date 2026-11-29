@@ -1,7 +1,7 @@
 # Publishes a PRE-RELEASE of a commit: the chart pushed to GHCR at X.Y.Z-main.g<sha7> (or -dev.g<sha7> for a commit
 # not on main), and the stamped CompositionDefinition and example as a workflow artifact, so a live test
 # (krateo-openstack-blueprint #308 run B) can install a commit through its CompositionDefinition before any tag
-# exists. Adapted from krateo-blueprints/openstack-nova-operator-kog .github/workflows/prerelease.yaml, itself
+# exists. Adapted from krateo-blueprints/openstack-cinder-provider-kog .github/workflows/prerelease.yaml, itself
 # adapted from krateo-blueprints/rook-ceph-blueprint at 2f4ce94.
 #
 # Every X.Y.Z tag reaches the Marketplace; a pre-release must not, and here it cannot:
@@ -16,6 +16,13 @@
 #   * The version is a semver pre-release (hack/release-version.sh): helm resolves an OCI chart with no --version to
 #     the newest version that is NOT a pre-release, so it is installed only by its exact version (or --devel), and
 #     core-provider serves it at its own apiVersion (v0-1-0-main-gabc1234), never at a release's.
+#
+# THE REF MUST CONTAIN THE CHANNEL ITSELF. This workflow checks out the ref it publishes and runs hack/release-version.sh
+# FROM THAT CHECKOUT, so the tooling that stamps a commit is the tooling that commit shipped with. A ref that predates
+# the channel (a branch cut before it landed, or an old tag) has no such script; the "Require the channel scripts" step
+# refuses it with a message instead of letting `bash hack/release-version.sh` die with exit 127 and "No such file or
+# directory", which reads as a broken runner. Fix: update the branch onto main, or choose a ref that contains the
+# channel. The scripts are deliberately NOT taken from the default branch instead.
 #
 # hack/validate-prerelease-channel.py checks all of that on every pull request, and mutates this file to prove each
 # check fires. docs/release.md, "Pre-releases".
@@ -55,6 +62,14 @@ jobs:
           ref: ${{ github.event.inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Require the channel scripts in this ref
+        run: |
+          set -euo pipefail
+          if [ ! -f hack/release-version.sh ]; then
+            echo "::error::this ref predates the pre-release channel: hack/release-version.sh is not in it. Update the branch onto main, or choose a ref that contains hack/release-version.sh (the scripts run from the ref being published)."
+            exit 1
+          fi
 
       - name: Derive the pre-release version
         env:

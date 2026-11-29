@@ -460,6 +460,13 @@ What it does:
   dashes>`. The workflow refuses an example that still carries the placeholder, and checks that the
   CompositionDefinition's version serves exactly the example's apiVersion.
 
+- **The `ref` must contain the channel itself.** The workflow checks out the ref it publishes and runs
+  `hack/release-version.sh` from that checkout, so the tooling that stamps a commit is the tooling that commit shipped
+  with. A ref that predates the channel (a branch cut before it landed, or an old tag) has no such script. The first
+  dispatch, on a branch cut before the channel merged, failed at derive with exit 127 and `hack/release-version.sh: No
+  such file or directory`, which reads as a broken runner. The "Require the channel scripts" step now refuses such a ref
+  with a message. The fix is to update the branch onto main, or to choose a ref that contains the channel.
+
 What it cannot do:
 
 - **No index:** it calls no reusable workflow and holds no `CHARTS_PUBLISH_TOKEN`. The index content gate also
