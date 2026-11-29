@@ -25,6 +25,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      oasgen_version:
+        description: >-
+          Render and assert this chart at ONE oasgen-provider version instead of
+          the two fixed arms (e.g. 1.0.0). Empty = the normal two arms. Only the
+          `platform` slot runs, relabelled with this version; `floor` is a no-op.
+        required: false
+        default: ""
+        type: string
 
 env:
   NS: krateo-system
@@ -74,7 +83,10 @@ jobs:
             oasgen: "0.54.1"
           - arm: platform
             oasgen: "0.98.0"      # installer 0.3.728 chart/files/component-pins.yaml (oasgen-provider and -crds both 0.98.0), read at the tag 2026-11-29
-    name: smoke (${{ matrix.arm }} / oasgen ${{ matrix.oasgen }})
+    # The check name RESOLVES to the same string as before on pull_request and
+    # push (inputs.oasgen_version is empty there), so the required context and
+    # the aggregator are untouched.
+    name: smoke (${{ matrix.arm }} / oasgen ${{ (inputs.oasgen_version != '' && matrix.arm == 'platform') && inputs.oasgen_version || matrix.oasgen }})
     # actions: read is what lets the fingerprint comparison below list main's
     # runs and download its artifact. Nothing here writes, so nothing else is
     # granted.
@@ -82,11 +94,20 @@ jobs:
       contents: read
       actions: read
     env:
-      OASGEN_VERSION: ${{ matrix.oasgen }}
+      # DISPATCH OVERRIDE. With a version input, the `platform` slot runs that
+      # version and the `floor` slot runs NO step (every step is gated on
+      # SMOKE_ACTIVE; a skipped arm still concludes success, so the aggregator
+      # holds). The matrix `include` list stays a LITERAL list on purpose:
+      # hack/crd-shape-diff.py reads main's `matrix.include` structurally.
+      OASGEN_VERSION: ${{ (inputs.oasgen_version != '' && matrix.arm == 'platform') && inputs.oasgen_version || matrix.oasgen }}
+      SMOKE_ACTIVE: ${{ inputs.oasgen_version == '' || matrix.arm == 'platform' }}
     steps:
       - uses: actions/checkout@v7
+        if: env.SMOKE_ACTIVE == 'true'
       - uses: azure/setup-helm@v5
+        if: env.SMOKE_ACTIVE == 'true'
       - uses: helm/kind-action@v1
+        if: env.SMOKE_ACTIVE == 'true'
         with:
           cluster_name: smoke
           # PINNED, and it must stay >= the oasgen chart's kubeVersion floor.
@@ -104,6 +125,7 @@ jobs:
       # carries `version: CHART_VERSION` until release. Stage a stamped copy;
       # never edit the working tree.
       - name: Stage a stamped chart
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           mkdir -p /tmp/stage
@@ -113,6 +135,7 @@ jobs:
           echo "staged at /tmp/stage/chart"
 
       - name: Install oasgen-provider
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           helm upgrade --install oasgen-provider-crds \
@@ -123,6 +146,7 @@ jobs:
             --version "$OASGEN_VERSION" -n "$NS" --wait --timeout 10m
 
       - name: Install this chart against an unroutable endpoint
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           # RFC 2606 reserves .invalid, so this cannot resolve. No credentials,
@@ -131,6 +155,7 @@ jobs:
             --set nova.url=https://nova.invalid/v2.1/p --wait --timeout 5m
 
       - name: Wait for the generated CRDs, correctly
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           # 1. Fully-qualified. A short name resolves through the RESTMapper and
@@ -199,6 +224,7 @@ jobs:
       # controller deleted, scaled away or never deployed -- which no
       # provider-side condition could notice.
       - name: Every served resource version must have a controller
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -uo pipefail
           kubectl get crd -o json > /tmp/sc-crds.json
@@ -208,6 +234,7 @@ jobs:
             /tmp/sc-crds.json /tmp/sc-deploys.json /tmp/sc-rds.json
 
       - name: The uid watcher must refuse rather than watch nothing
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -uo pipefail
           # NOTE the `|| rc=$?` on every DELIBERATE failure below. GitHub runs this
@@ -279,6 +306,7 @@ jobs:
           }
 
       - name: No RestDefinition may carry a schemaWarning
+        if: env.SMOKE_ACTIVE == 'true'
         # status.schemaWarnings is the generator's own statement about a
         # definition it rendered ANYWAY: a definition carrying warnings is
         # still Ready and still Synced, deliberately, because failing
@@ -313,6 +341,7 @@ jobs:
             "$OASGEN_VERSION"
 
       - name: Report the generated shape
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           echo "::group::served versions and required spec fields"
@@ -362,18 +391,20 @@ jobs:
       # FROM THE ARTIFACT, so a bump PR's fingerprint can be diffed against
       # main's and the answer does not depend on my reading being right.
       - name: Fingerprint the generated CRD shape
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           kubectl get crd -o json | python3 hack/crd-shape.py | tee /tmp/crd-shape.txt
           echo "  (diff this against another run's fingerprint to see shape changes)"
 
       - name: Upload the shape fingerprint
+        if: env.SMOKE_ACTIVE == 'true'
         uses: actions/upload-artifact@v7
         with:
           # hack/render-check.sh fetches this by the exact name `crd-shape-<ver>`
           # and refuses a baseline whose path does not carry the version it
           # asked for, so this naming is load-bearing rather than cosmetic.
-          name: crd-shape-${{ matrix.oasgen }}
+          name: crd-shape-${{ env.OASGEN_VERSION }}
           path: /tmp/crd-shape.txt
           if-no-files-found: error
 
@@ -392,13 +423,14 @@ jobs:
       # to the diff's SHA-256; see that file's header. Push events are reported
       # as NOT COMPARED, not as a match: on main this file is the next baseline.
       - name: Compare the fingerprint with main's (refuse a changed schema, defaults first)
+        if: env.SMOKE_ACTIVE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 hack/crd-shape-diff.py ci \
             --arm "${{ matrix.arm }}" \
-            --head-version "${{ matrix.oasgen }}" \
+            --head-version "${{ env.OASGEN_VERSION }}" \
             --head /tmp/crd-shape.txt
 
       # The authoritative GVK comes off the object, never from a derivation.
@@ -408,12 +440,14 @@ jobs:
       # it silently. This step turns the display into an ASSERTION, which is
       # what allowed that port to be deleted rather than kept.
       - name: Samples must match the GVKs oasgen published
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           kubectl -n "$NS" get restdefinitions.ogen.krateo.io -o json \
             | python3 hack/assert-sample-gvks.py
 
       - name: THE GUARD — every shipped sample must apply
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           # THE GLOB MUST MATCH SOMETHING, and that is asserted rather than
@@ -470,6 +504,7 @@ jobs:
       # `500 InternalError` rather than "install the CRDs first"
       # (core-provider#265). The steps above already install them.
       - name: Install core-provider
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           helm upgrade --install core-provider-crds \
@@ -480,6 +515,7 @@ jobs:
             --version "$CORE_PROVIDER_VERSION" -n "$NS" --wait --timeout 10m
 
       - name: Package THIS BRANCH as a tgz and serve it in-cluster
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           mkdir -p /tmp/pkg
@@ -503,6 +539,7 @@ jobs:
           echo "  serving $TGZ_URL"
 
       - name: CompositionDefinition must reconcile and generate a served CRD
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           python3 hack/ci-compositiondefinition.py "$TGZ_URL" > /tmp/cd.yaml
@@ -562,6 +599,7 @@ jobs:
           kubectl api-resources --api-group=composition.krateo.io 2>&1 | sed 's/^/    /'
 
       - name: The Composition example must apply
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           # The example targets `metadata.namespace: openstack`, and its own
@@ -599,6 +637,7 @@ jobs:
           done
 
       - name: Keypair — flat field gone, nested field intact
+        if: env.SMOKE_ACTIVE == 'true'
         run: |
           set -euo pipefail
           # Two questions, not one. A fix that over-suppressed and removed the
