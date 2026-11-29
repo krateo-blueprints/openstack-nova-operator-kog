@@ -49,15 +49,15 @@ helm upgrade --install oasgen-provider \
 > installer now pins `0.98.0`**; moving these pages to it is a decision and not a typo fix, so they still
 > say `0.74.0`. (The smoke `platform` arm already runs `0.98.0`, read from installer
 > `0.3.728` on 2026-11-29.) This page used to say `0.52.0` —
-> the declared **floor** — which was defensible on its own and confusing
+> then the declared **floor** (now `0.54.1`) — which was defensible on its own and confusing
 > alongside README and the quickstart, both of which said `0.74.0`. A reader
 > could not tell which number applied to them.
 >
-> **The floor is still 0.52.0 and still declared**, in README and enforced by
+> **The floor is `0.54.1` and declared**, in README and enforced by
 > `verify_provider_floor_declaration`. What changed is that **no page tells a
 > human to install it**, because the floor is exercised where it cannot rot: the
-> smoke workflow runs a two-arm matrix, `floor / oasgen 0.52.0` and
-> `platform / oasgen 0.98.0`, on every PR. Coverage that depends on somebody
+> smoke workflow runs a two-arm matrix, `floor / oasgen 0.54.1` and
+> `platform / oasgen 0.98.0`, on every PR (the floor arm runs `0.54.1`). Coverage that depends on somebody
 > following a walkthrough is not coverage.
 >
 > **Versions to avoid as of 2026-11-21:** `0.53.0` and `0.54.0` (no managed
@@ -212,7 +212,7 @@ restarting, because the token is read per request.
   > | `0.75.0`–`0.83.1` | `v1.22.0`+ | guarded by `createCommittedNot(actionErr) \|\| !created.Requested` | **latches** |
   > | `0.84.0` | — | `404` joins the committed-not set | **clears again** |
   >
-  > **At this chart's floor (`0.52.0`) and at `0.74.0` (the version the Krateo
+  > **At this chart's former floor (`0.52.0`; the floor is now `0.54.1`, which sits inside the same `0.52.0`–`0.74.0` row but was not itself read) and at `0.74.0` (the version the Krateo
   > installer shipped when this was measured; it now pins `0.98.0`, which is
   > past the `0.84.0` row but was not itself read), a `404`'d create CLEARS the stamp** — the guard does not
   > exist yet, so the failure is recorded unconditionally and

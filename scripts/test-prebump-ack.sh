@@ -41,22 +41,22 @@ if ! gh api repos/krateo-platformops/oasgen-provider --jq .name >/dev/null 2>&1;
   exit 3
 fi
 
-# The acked pair and its recorded hash come FROM the subject, so this test
-# cannot drift from it.
-read -r ACK_OLD ACK_NEW ACK_SHA <<EOF2
-$(python3 -c '
+# EVERY acked pair and its recorded hash come FROM the subject, so this test
+# cannot drift from it, and a new ack is calibrated automatically. (It used to
+# demand exactly one ack, which made adding a second a test rewrite -- and a test
+# that counts to a number proves nothing about the mechanism.)
+ACKS_TXT=$(python3 -c '
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("g", "hack/prebump-gate.py")
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 acks = getattr(m, "ACKS", {})
-if len(acks) != 1:
-    sys.exit("expected exactly one ACK to calibrate, found %d" % len(acks))
-(old, new, _path), v = next(iter(acks.items()))
-print(old, new, v["patch_sha256"])
-')
-EOF2
-[ -n "${ACK_SHA:-}" ] || { echo "could not read the ACK out of $GATE. VOID."; exit 3; }
-echo "calibrating against the subject's own ack: $ACK_OLD -> $ACK_NEW"
+if not acks:
+    sys.exit("no ACKs to calibrate")
+for (old, new, _path), v in acks.items():
+    print(old, new, v["patch_sha256"])
+') || { echo "could not read the ACKs out of $GATE. VOID."; exit 3; }
+[ -n "$ACKS_TXT" ] || { echo "no ACKs read out of $GATE. VOID."; exit 3; }
+echo "calibrating against the subject's own acks:"; printf '  %s\n' "${ACKS_TXT//$'\n'/$'\n'  }"
 echo
 
 check() { # name expected_rc expected_substring actual_rc file [expected-to-mismatch]
@@ -75,29 +75,80 @@ check() { # name expected_rc expected_substring actual_rc file [expected-to-mism
   fi
 }
 
-# ---- ARM A: a STALE ack must refuse, not fall back to honouring itself ----
-sed "s/$ACK_SHA/$(printf '0%.0s' $(seq 1 64))/" "$GATE" > "$TMP/stale.py"
-if cmp -s "$GATE" "$TMP/stale.py"; then
-  echo "  MISMATCH arm A: the hash substitution changed nothing, so this arm"
-  echo "             would test the unmodified subject. VOID."
-  exit 3
-fi
-python3 "$TMP/stale.py" "$ACK_OLD" "$ACK_NEW" > "$TMP/a.out" 2>&1
-check "stale ack refuses" 1 "STALE" "$?" "$TMP/a.out"
+# ---- ARMS A and C, once PER ACK ----
+n=0
+while read -r ACK_OLD ACK_NEW ACK_SHA; do
+  n=$((n+1))
+  # A: a STALE ack must refuse, not fall back to honouring itself. Only THIS
+  # ack's hash is changed (it is unique in the file).
+  sed "s/$ACK_SHA/$(printf '0%.0s' $(seq 1 64))/" "$GATE" > "$TMP/stale$n.py"
+  if cmp -s "$GATE" "$TMP/stale$n.py"; then
+    echo "  MISMATCH arm A$n: the hash substitution changed nothing. VOID."; exit 3
+  fi
+  python3 "$TMP/stale$n.py" "$ACK_OLD" "$ACK_NEW" > "$TMP/a$n.out" 2>&1
+  check "[$ACK_OLD->$ACK_NEW] stale ack refuses" 1 "STALE" "$?" "$TMP/a$n.out"
+  # C: the acked pair must pass, and say so as an ACK not a silent OK.
+  python3 "$GATE" "$ACK_OLD" "$ACK_NEW" > "$TMP/c$n.out" 2>&1
+  check "[$ACK_OLD->$ACK_NEW] acked pair passes" 0 "ACK " "$?" "$TMP/c$n.out"
+done <<EOF3
+$ACKS_TXT
+EOF3
 
 # ---- ARM B: a pair with no ack must refuse ----
 python3 "$GATE" 0.52.0 0.53.0 > "$TMP/b.out" 2>&1
 check "unacked pair refuses" 1 "record an ACK" "$?" "$TMP/b.out"
 
-# ---- ARM C: the acked pair must pass, and say so as an ACK not a silent OK ----
-python3 "$GATE" "$ACK_OLD" "$ACK_NEW" > "$TMP/c.out" 2>&1
-check "acked pair passes" 0 "ACK " "$?" "$TMP/c.out"
+# ---- THE MEASURED PLUMBING LIMB ----
+# Subject pair: the one whose go.mod moves plumbing AND whose render.go is acked,
+# so any refusal below is attributable to the plumbing limb and nothing else.
+P_OLD=0.52.0; P_NEW=0.54.1
+python3 "$GATE" $P_OLD $P_NEW > "$TMP/p0.out" 2>&1
+check "plumbing: CONTROL, identical blob passes, said MEASURED" 0 "MEASURED" "$?" "$TMP/p0.out"
+grep -q "render.go changed" "$TMP/p0.out" || { echo "  the control did not exercise the render ack either; the arms below would be ambiguous. VOID."; exit 3; }
+
+# MUTATION: make the comparison see two GENUINELY different blobs. go.mod in the
+# plumbing repo differs between the two tags; point the compared path at it.
+sed 's#^PLUMBING_VERSION_FILE = .*#PLUMBING_VERSION_FILE = "go.mod"#' "$GATE" > "$TMP/mut-diff.py"
+cmp -s "$GATE" "$TMP/mut-diff.py" && { echo "  mutation changed nothing. VOID."; exit 3; }
+python3 "$TMP/mut-diff.py" $P_OLD $P_NEW > "$TMP/p1.out" 2>&1
+check "plumbing: MUTATION two different blobs refuses" 1 "DIFFERS" "$?" "$TMP/p1.out"
+
+# FAIL-SAFE arms: the instrument fails, and the answer must NOT be a pass.
+sed 's#^PLUMBING_VERSION_FILE = .*#PLUMBING_VERSION_FILE = "crdgen/does-not-exist.go"#' "$GATE" > "$TMP/mut-404.py"
+python3 "$TMP/mut-404.py" $P_OLD $P_NEW > "$TMP/p2.out" 2>&1
+check "plumbing: path absent at both tags (404) refuses" 1 "could not read" "$?" "$TMP/p2.out"
+
+mkdir -p "$TMP/stub"; REAL_GH=$(command -v gh)
+mkstub() { # name, body for the plumbing contents call
+  cat > "$TMP/stub/gh" <<STUB
+#!/usr/bin/env bash
+case "\$*" in
+  *repos/krateo-platformops/plumbing/contents/*) $1 ;;
+  *) exec "$REAL_GH" "\$@" ;;
+esac
+STUB
+  chmod +x "$TMP/stub/gh"
+}
+mkstub 'echo "not-a-sha"; exit 0'
+PATH="$TMP/stub:$PATH" python3 "$GATE" $P_OLD $P_NEW > "$TMP/p3.out" 2>&1
+check "plumbing: a 200 whose body is not a SHA refuses" 1 "could not read" "$?" "$TMP/p3.out"
+mkstub 'exit 1'
+PATH="$TMP/stub:$PATH" python3 "$GATE" $P_OLD $P_NEW > "$TMP/p4.out" 2>&1
+check "plumbing: gh failing (rate limit, network) refuses" 1 "could not read" "$?" "$TMP/p4.out"
+mkstub 'exit 0'
+PATH="$TMP/stub:$PATH" python3 "$GATE" $P_OLD $P_NEW > "$TMP/p5.out" 2>&1
+check "plumbing: gh succeeding with EMPTY output refuses" 1 "could not read" "$?" "$TMP/p5.out"
+# And the stub is not simply breaking everything: a stub that passes plumbing
+# through to the real gh must still PASS, or arms p3-p5 prove nothing.
+mkstub "exec \"$REAL_GH\" \"\$@\""
+PATH="$TMP/stub:$PATH" python3 "$GATE" $P_OLD $P_NEW > "$TMP/p6.out" 2>&1
+check "plumbing: pass-through stub still passes (stub is not the cause)" 0 "MEASURED" "$?" "$TMP/p6.out"
 
 # ---- META-CONTROL: a wrong expectation must be REPORTED ----
 # Without this, every "ok" above could come from a check() that cannot fail.
 echo
 echo "meta-control (a deliberately wrong expectation must be reported):"
-check "meta: acked pair 'should' exit 99" 99 "ACK " 0 "$TMP/c.out" deliberate > "$TMP/meta.out" 2>&1
+check "meta: acked pair 'should' exit 99" 99 "ACK " 0 "$TMP/c1.out" deliberate > "$TMP/meta.out" 2>&1
 cat "$TMP/meta.out"
 if ! grep -q 'MISMATCH (expected)' "$TMP/meta.out"; then
   echo "  the checker did NOT report a wrong expectation, so every ok above is"

@@ -385,7 +385,7 @@ for both.
 > their exposure was zero; only their 28 Configurations lacked it), with the
 > mechanism confirmed by the oasgen-provider session as
 > [#554](https://github.com/krateo-platformops/oasgen-provider/issues/554). Our
-> pin is `0.52.0` and **whether the backfill or the policy exists there at all is
+> floor is `0.54.1` (it was `0.52.0` when this was written) and **whether the backfill or the policy exists there at all is
 > unknown** — so running the command above today and finding nothing would be a
 > statement about our version, not about our instances. Check it after a pin move,
 > and look at the resource instances rather than the Configurations.

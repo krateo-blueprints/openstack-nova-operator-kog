@@ -31,19 +31,28 @@ on:
 
 env:
   # The oasgen-provider version this blueprint is documented and tested against.
-  # 0.19.0 introduced apiKey/in-header; 0.26.1 is a HARD floor (credential-header
-  # redaction); 0.40.0 added the stdlib security work, whose crypto/x509 findings
-  # land hardest on rest-dynamic-controller, whose whole job is outbound TLS.
+  # It is the declared FLOOR (README: `oasgen-provider >= 0.54.1`), and
+  # verify_documented_pin holds it to that range.
   #
-  # 0.41.0 is documented only because it has been EXERCISED, not merely published:
-  # a pod starts and reconciles (the distroless/static base swap and the
-  # unstructured-runtime v1.6.1 finalizer change are exactly the class that passes
-  # every static check and fails on a cluster), and this chart's own apiKey
-  # assertion was re-run against it -- generated methods ['apiKey'], fields
-  # [header, tokenRef, valuePrefix]. Both 0.40.0 and 0.41.0 pin plumbing v1.14.2
-  # and their internal/tools/render/ trees are identical, so the derived resource
-  # apiVersion (v2-1) is unchanged. Do not raise this to a tag nobody has run.
-  OASGEN_VERSION: "0.52.0"
+  # WHY 0.54.1 (source reading at the tags; docs/configuration.md, "Why the floor
+  # is 0.54.1"): all six documents are apiKey. 0.53.0 and 0.54.0 cannot read an
+  # apiKey Secret, because 0.53.0 removed the cluster-wide `secrets` read while
+  # authsecretrbac.go's path list still knew only basic and bearer. 0.52.0 only
+  # worked through that cluster-wide read. 0.54.1 is the first release that
+  # derives the apiKey paths itself, so it is correct on its own.
+  #
+  # Older floors still bind and are all below 0.54.1: 0.19.0 introduced
+  # apiKey/in-header; 0.26.1 is a HARD floor (credential-header redaction);
+  # 0.40.0 added the stdlib security work, whose crypto/x509 findings land hardest
+  # on rest-dynamic-controller, whose whole job is outbound TLS; 0.52.0 carries
+  # #421, which ComputeQuota needs.
+  #
+  # Do not raise this to a tag nobody has run. EVIDENCE FOR 0.54.1, stated
+  # exactly: its auth-RBAC source (authsecretrbac.go) was READ, and the smoke
+  # `floor` arm runs it (smoke.yaml matrix, `smoke (floor / oasgen 0.54.1)`) on
+  # every PR, starting with the PR that declared it. A smoke run does not close
+  # the two source-reading gaps recorded in docs/configuration.md.
+  OASGEN_VERSION: "0.54.1"
 
 jobs:
   validate:

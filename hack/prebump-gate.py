@@ -21,9 +21,20 @@ three rounds of investigation the one time it happened.
 So the gate asserts the two things that derivation depends on:
 
     go/oasgen-provider/internal/tools/render/render.go   unchanged
-    the `plumbing` version in go.mod                     unchanged
-                                                         (the normalizer itself
-                                                          lives in that module)
+    the `plumbing` version in go.mod                     unchanged, OR its
+                                                         version-deriving file
+                                                         MEASURED identical
+                                                         (see below)
+
+THE PLUMBING LIMB IS MEASURED, NOT ACKED. When go.mod moves the plumbing pin,
+the gate fetches `crdgen/version.go` (which defines NormalizeVersionName) at
+the old and the new plumbing tag and compares git blob SHAs. Identical blob =
+that limb passes with no human assertion; a typed ack can be forgotten at the
+next pin move, a property the gate checks cannot. It FAILS SAFE: a fetch error,
+a missing tag or path, a response that is not a 40-hex SHA, an unparseable
+go.mod patch, or two different blobs all REFUSE. There is no bypass for this
+limb: if the blob differs, a human reads the diff and changes this gate. The
+render.go limb keeps its coarse ACK, because render.go IS the renderer.
 
 WHAT IT DELIBERATELY DOES NOT DO. It does not require the whole `render/`
 directory to be byte-identical. That was the gate as originally practised, and
@@ -66,6 +77,9 @@ PROTECTED = (
 )
 GOMOD = "go/oasgen-provider/go.mod"
 PLUMBING = "github.com/krateo-platformops/plumbing"
+PLUMBING_REPO = "krateo-platformops/plumbing"
+# The file that DEFINES NormalizeVersionName (and so the derived apiVersion).
+PLUMBING_VERSION_FILE = "crdgen/version.go"
 
 
 # A REVIEWED DIFF MAY BE ACKNOWLEDGED, AND THE ACK IS PINNED TO THAT EXACT DIFF.
@@ -100,6 +114,20 @@ ACKS = {
             "halves at v1alpha1 -- the split this gate exists to protect."
         ),
     },
+    ("0.52.0", "0.54.1", "go/oasgen-provider/internal/tools/render/render.go"): {
+        "patch_sha256": "800da0baa4d8aa280852109a2cc74f397b708cbdddebaf79a2848f6232e07401",
+        "finding": (
+            "READ FROM THE DIFF (+74 -15), 2026-11-29. `Version: DefaultVersion` "
+            "and the `gvk.Version` / `cfgGVK.Version` expressions are UNTOUCHED. "
+            "The changes are: both crdgen.Generate calls become "
+            "GenerateWithWarnings with `NoParentDefaults: true` (a schema-"
+            "defaulting change, not a version one), and a new crdgenWarnings "
+            "helper appends to GenerationWarnings. NOT READ, and NOT measured: "
+            "there is NO render at 0.54.1 behind this ack -- no CRD was "
+            "generated and its apiVersions compared. NoParentDefaults changes "
+            "generated SCHEMA defaults, which this gate does not cover."
+        ),
+    },
 }
 
 
@@ -121,6 +149,52 @@ def gh_json(*args):
     except json.JSONDecodeError as e:
         print(f"gh returned non-JSON ({e}). This is VOID, not a pass.", file=sys.stderr)
         sys.exit(2)
+
+
+def blob_sha(repo, path, ref):
+    """The git blob SHA of repo:path@ref, or None. None means THE INSTRUMENT FAILED
+    (network, rate limit, tag or path absent, a body that is not a SHA) and must
+    never be read as 'same'. The ref goes in the query string, not -f (a POST)."""
+    try:
+        out = subprocess.run(
+            ("gh", "api", f"repos/{repo}/contents/{path}?ref={ref}", "--jq", ".sha"),
+            capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    sha = out.stdout.strip()
+    if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+        return None
+    return sha
+
+
+def plumbing_limb(patch):
+    """(ok, message) for a go.mod patch that touches the plumbing line."""
+    import re
+    old, new = [], []
+    for ln in patch.splitlines():
+        if ln[:1] in "+-" and ln[1:2] != ln[:1] and PLUMBING in ln:
+            m = re.search(re.escape(PLUMBING) + r"\s+(v[0-9][^\s]*)", ln)
+            if not m:
+                return False, f"cannot parse the plumbing version from {ln!r}"
+            (old if ln[0] == "-" else new).append(m.group(1))
+    if len(old) != 1 or len(new) != 1:
+        return False, (f"expected exactly one removed and one added plumbing line, got "
+                       f"{len(old)} and {len(new)}; cannot measure, so refusing")
+    o, n = old[0], new[0]
+    a = blob_sha(PLUMBING_REPO, PLUMBING_VERSION_FILE, o)
+    b = blob_sha(PLUMBING_REPO, PLUMBING_VERSION_FILE, n)
+    if a is None or b is None:
+        return False, (f"could not read {PLUMBING_VERSION_FILE} at plumbing "
+                       f"{o if a is None else n}: the comparison did not happen, "
+                       f"which is NOT the same as 'identical'. Refusing")
+    if a != b:
+        return False, (f"{PLUMBING_VERSION_FILE} DIFFERS between plumbing {o} ({a[:12]}) "
+                       f"and {n} ({b[:12]}); the version derivation may have moved. "
+                       f"Read the diff and change this gate deliberately")
+    return True, (f"plumbing {o} -> {n}, but {PLUMBING_VERSION_FILE} is the SAME blob "
+                  f"({a[:12]}) at both tags: the version-deriving code did not change")
 
 
 def path_exists_at(ref, path):
@@ -230,9 +304,14 @@ def main():
             touched = [ln for ln in patch.splitlines()
                        if ln[:1] in "+-" and ln[1:2] != ln[:1] and PLUMBING in ln]
             if touched:
-                problems.append(f"{GOMOD} moves the plumbing pin, which OWNS "
-                                f"NormalizeVersionName:\n" +
-                                "\n".join(f"      {ln}" for ln in touched))
+                ok, msg = plumbing_limb(patch)
+                if ok:
+                    print(f"  MEASURED  {GOMOD} moves the plumbing pin, and {msg}")
+                else:
+                    problems.append(f"{GOMOD} moves the plumbing pin, which OWNS "
+                                    f"NormalizeVersionName:\n" +
+                                    "\n".join(f"      {ln}" for ln in touched) +
+                                    f"\n      {msg}")
             else:
                 print(f"  OK   {GOMOD} changed, but not its {PLUMBING} line")
 

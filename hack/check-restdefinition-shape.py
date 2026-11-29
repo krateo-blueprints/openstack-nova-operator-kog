@@ -91,7 +91,7 @@ class Void(Exception):
 #
 # Not a default to leave implicit: the answer differs by version, so the version
 # is a parameter and the output states which one it is for.
-OASGEN_ASSUMED = "0.52.0"
+OASGEN_ASSUMED = "0.54.1"
 
 
 def ci_oasgen_version(repo_root):
@@ -108,7 +108,7 @@ def ci_oasgen_version(repo_root):
     installs the provider CI tests against -- and says which source it used.
     OASGEN_ASSUMED remains only as the fallback when that file cannot be read,
     and the output names the fallback as such rather than presenting it as the
-    pin. Checked 2026-11-12: both say 0.52.0, so they agree today; nothing but
+    pin. Checked 2026-11-29: both say 0.54.1 (0.52.0 until the floor moved), so they agree today; nothing but
     this function would keep them agreeing.
     """
     wf = os.path.join(repo_root, ".github", "workflows", "validate.yaml")
