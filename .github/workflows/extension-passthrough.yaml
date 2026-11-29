@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       oasgen:
-        description: "oasgen-provider version to measure. 0.74.0 is what the Krateo installer ships."
+        description: "oasgen-provider version to measure. Defaults to the installer's pin, 0.98.0 (measured: run 46237459069, control intact)."
         required: false
-        default: "0.74.0"
+        default: "0.98.0"
 
 env:
   NS: krateo-system

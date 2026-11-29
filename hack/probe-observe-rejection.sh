@@ -1642,14 +1642,35 @@ measure_648() {
     T1=$(first_msec ok GET)
     T2_RAW=$(ready_at probe-okid)
     Y648_DT=$(awk -v a="$T0" -v b="$T1" 'BEGIN { printf "%.1f", b - a }')
-    # HALF THE RESYNC IS THE DISCRIMINATOR, not a fixed 180. A prompt observe
-    # lands in seconds; a resync-driven one lands at ~RESYNC. Half the interval
-    # separates them with room on both sides, and it moves if the interval does.
+    # HALF THE RESYNC IS THE THRESHOLD, not a fixed 180, and it separates ONE thing
+    # from another: a gap at or above half a resync is real evidence that no observe
+    # came sooner than the resync (the `bad` branch). A gap BELOW it says only that the
+    # observe came in under half a resync. It does NOT say WHY, and it cannot identify
+    # the create-scheduled re-observe (the hint) at any version, for two reasons:
+    #   - the hint, `RecheckWhenWaiting = 15 * time.Second`
+    #     (oasgen-provider go/rest-dynamic-controller/internal/controllers/recheck.go:30),
+    #     is ABSENT below oasgen 0.99.0 (absent at 0.74.0 and 0.98.0, present from
+    #     0.99.0), so at any version this repo's floor permits a sub-threshold gap has
+    #     some OTHER cause. The measured instance: 44.2 s at 0.98.0, on mocks, run
+    #     46237175507, with the cause UNEXPLAINED (the mock backend is a candidate;
+    #     21 mock references in that run; not established).
+    #   - half of 180 s is 90 s and the hint is 15 s, so `gap < RESYNC/2` cannot tell
+    #     "the hint fired" from "something was faster than half a resync". A peer's
+    #     real-Nova fleet at 0.98.0 measured 69/138/156/179/227 s, and 69 s passes a
+    #     90 s threshold, so this instrument would split one population in two.
+    # The discriminator that would work is the 15 s figure (15.00/15.00/15.08/15.35/
+    # 15.48 s at 0.99.0, the peer's), and its trigger, from the peer's source read of
+    # recheck.go:63, is `pathCreateRequested`: a create issued on that pass, which this
+    # arm's finalizer-release and identifier paths never do. That is relayed, not read
+    # here. This arm deliberately does not try to measure the hint.
     Y648_HALF=$(( RESYNC / 2 ))
     if awk -v d="$Y648_DT" -v h="$Y648_HALF" 'BEGIN { exit !(d < h) }'; then
-      ARM_648="prompt-observe"
-      ok "#648 = PROMPT. t1-t0 = ${Y648_DT}s, under half the ${RESYNC}s resync
-      interval, so the create scheduled its own observe at this version."
+      ARM_648="under-half-resync"
+      ok "#648 = UNDER HALF THE RESYNC. t1-t0 = ${Y648_DT}s, under half the ${RESYNC}s
+      resync interval. That is all this row measured: it does not say why, and it
+      is NOT evidence that the create scheduled its own observe (that hint,
+      recheck.go in oasgen-provider, does not exist below 0.99.0; see the comment
+      above this branch)."
     else
       ARM_648="waits-for-resync"
       bad "#648 = LIVE. t1-t0 = ${Y648_DT}s against a ${RESYNC}s resync interval,
