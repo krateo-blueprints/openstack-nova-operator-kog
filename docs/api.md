@@ -242,17 +242,51 @@ Substitute the value you read back:
 > the string appears only in `docs/api.md`, `docs/configuration.md`, `docs/release.md`
 > and one comment in `hack/probe-590-restart.sh` -- no workflow, no chart template, no
 > script -- while the two controls (`generatorBuild`, `status.server`) do appear in
-> workflows and templates (issue #309). More importantly, **nothing writes it.** The field
+> workflows and templates (issue #309). More importantly, **nothing stamps it on an oasgen-generated CR** (census below). The field
 > is in the generated schema from `0.53.0` (the plumbing bump v1.14.2 -> v1.27.0) but is
 > schema-only, so a gate such as `.status.observedGeneration == .metadata.generation`
 > compares against an absent field: no error, silently never equal, never fires, and
 > nothing says why. Same class as a declared field the vendor omits.
 >
-> *Attribution:* the local grep is measured here. The upstream half is **peer-reported
-> by the oasgen-provider maintainers, not measured here**: `SetObservedGeneration` in
-> `unstructured-runtime` v1.36.0 (`statusprojection.go:176-181`) has no caller but its
-> own test, nothing imports that package, and RDC lists the field in a
-> protect-from-clobber list (`helpers.go:225`) as "runtime-managed" while nothing sets it.
+> *Attribution:*
+>
+> - **Measured here:** the local grep above, and only that.
+> - **Third-hand, not verified here:** a cluster census of oasgen-generated CRs found
+>   **439 status samples across 23 kinds, none carrying the `observedGeneration` key**.
+>   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
+>   relayed it to us. We have not re-run it, and it is a census of those fleets' kinds,
+>   not of this chart's.
+> - **Verified here (opened the commit):** oasgen-provider PR #1003 is merged to `main` as
+>   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`, committed 2026-11-29T20:46:06Z, subject
+>   "feat(rdc): stamp status.observedGeneration on a converged observe pass (issue 466)
+>   (#1003)". **It is in no release yet:** the `1.3.0` tag returned 404 at 2026-11-29
+>   ~20:53Z (the `1.1.0` tag resolved, as control). Shipping in 1.3.0 is **reported, not
+>   verified**, and a stated intention rather than a released fact; this will stop being
+>   true when the tag appears, so re-check. Until then every release leaves the field
+>   unstamped, and "nothing stamps it" holds for **oasgen-provider releases before the one
+>   that contains #1003**. Expected shape afterwards, peer-reported: present on a
+>   converged pass; still absent on a CR that never converged, on one whose last converged
+>   Observe predates its last generation change, and on one younger than a single resync.
+>   Absence there is expected, not a bug.
+> - **Verified here (opened the file):** Composition CRs are a different population
+>   from the oasgen-generated CRs this page is about, and they do get the field:
+>   `statusprojection.SetObservedGeneration(mg)` is called at
+>   `go/composition-dynamic-controller/internal/composition/support.go:389` in
+>   `krateo-platformops/core-provider` (739 lines; `main` at
+>   `b82718f5ac69f6c32b3c61aa9740e1c1281a64f6` when read). So "nothing stamps it" is scoped
+>   to oasgen-generated CRs, not to Krateo in general. Untested explanation for why this
+>   does not conflict with the census: its samples may all be oasgen-generated CRs. We
+>   have not checked that.
+>
+> *Citing Krateo source:* a component's name is often an archived repository while the live
+> code sits in a monorepo (`rest-dynamic-controller` now lives inside oasgen-provider).
+> Before citing any `krateo-platformops/<component>` path, check `archived` and
+> `pushed_at`; an archive serves content happily and a frozen file reads like a current one.
+>
+> *Correction:* an earlier version of this paragraph carried a source-level premise
+> about the runtime library from the oasgen-provider maintainers. They withdrew it, so
+> it has been removed and is not evidence for anything above. The recommendation does not
+> rest on it.
 >
 > Note the registry path: a first probe of the dead org — the same name
 > with the hyphen removed — answered with 118 tags topping out at `1.0.1` and no
