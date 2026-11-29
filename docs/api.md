@@ -272,14 +272,44 @@ Substitute the value you read back:
 >   - **Dated record, kept as measured then (superseded above, not erased):** the `1.3.0`
 >     tag returned 404 at 2026-11-29 ~20:53Z (the `1.1.0` tag resolved, as control). That
 >     was true at that time and is no longer; the tag appeared at 21:32:05Z.
->   - **The stamping behaviour itself is NOT measured here, and cannot be by this repo's
->     harness.** The expected shape (peer-reported) is: present on a **converged** observe
->     pass; still absent on a CR that never converged, on one whose last converged Observe
->     predates its last generation change, and on one younger than a single resync. This
->     repo's harness installs against an unroutable endpoint, so **no CR here ever
->     converges**: we can observe the absent cases and structurally cannot observe the
->     present one. That is a limit of our instrument, not an unmeasured oversight. Absence
->     on the non-converged cases is expected, not a bug.
+>   - **Only the NEGATIVE half of the stamping behaviour is measured here; the POSITIVE
+    half is not, and cannot be by this repo's harness.** The expected shape
+    (peer-reported) is: present on a **converged** observe pass; still absent on a CR
+    that never converged, on one whose last converged Observe predates its last
+    generation change, and on one younger than a single resync. This repo's harness
+    installs against an unroutable endpoint, so **no CR here ever converges**: we can
+    observe the absent cases and structurally cannot observe the present one. That
+    is a limit of our instrument, not an unmeasured oversight, and it is why the arm
+    below exists. That the field IS stamped on a converged pass remains upstream's
+    claim (#1003), unmeasured here.
+  - **Measured here (negative arm), 2026-11-29:** the dispatch-only
+    `.github/workflows/observed-generation-arm.yaml` + `hack/probe-observed-generation.sh`
+    (#320), run `46318989206` on `main` at `4f2e0d3`, conclusion success, at
+    oasgen-provider `1.3.0`. Verdict `0 ALL-ABSENT(12)`: `status.observedGeneration`
+    **absent on all six Kinds at two reading instants 300s apart** (six Kinds x two
+    instants), with no stamp and no literal `0` (classified separately; either would
+    have failed the run). The version is proven from the cluster, not the dispatch
+    input: the log carries `OASGEN-VERSION-PROVEN: oasgen-provider-1.3.0` and the
+    controller's startup log reads `"build":"1.3.0-45407236f06520234c44b649f9b3f042ec912130"`,
+    whose commit prefix `45407236f065` is the `1.3.0` tag verified above to contain #1003.
+    Kinds were checked against the cluster's RestDefinitions and matched, so nothing was
+    silently narrowed; `ComputeVolumeAttachment` is excluded (ships `enabled: false`, no
+    CRD). The measured resync is 180s (`"resyncInterval":180000000000` in the startup
+    log), shorter than the 300s window.
+  - **Why this is a measurement and not a coincidence:** the `has("conditions")` control
+    does double duty. It proves the read worked **and** that a status write actually
+    happened (conditions appeared about a second after apply). Had the convergence gate
+    been wrong and the stamp unconditional, it would have ridden along in that same
+    status write. So "conditions present, `observedGeneration` absent" is the
+    discriminating observation, not merely an absence. `has("conditions")` was true on
+    every CR.
+  - **Gap, not a footnote: an observe pass between t0 and t1 was NOT proven.** At the
+    default log level only startup lines were visible; at least one pass had occurred
+    before t0 (that is what the conditions show), but a pass inside the 300s window is
+    inferred from the 180s resync, not observed.
+  - **Open thread, not a finding:** `ComputeKeypair` and `ComputeQuota` read
+    `Ready=Unknown` where the other four read `False`. Neither is `True`, so both are
+    legitimately never-converged, but **why those two differ has not been investigated.**
 - **Verified here (opened the file):** Composition CRs are a different population
 >   from the oasgen-generated CRs this page is about, and they do get the field:
 >   `statusprojection.SetObservedGeneration(mg)` is called at
