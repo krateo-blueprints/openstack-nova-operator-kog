@@ -90,6 +90,37 @@ def strings(node):
             yield from strings(v)
 
 
+def gate_problems(script):
+    """Run the gate step's own shell against a stub `gh` and report every case it answers wrongly.
+
+    The stub answers the count of successful runs per workflow from the environment, so the shell logic (which workflows
+    are required for which version) is what is measured, not jq or the API. Cases: a PR head (-dev) whose lint run
+    FAILED (no success) must be refused; a PR head with both succeeding must pass; a main commit (-main) with NO lint
+    run at all must still pass, which is what proves the exemption is real; a main commit without validate must be
+    refused; a PR head without validate must be refused.
+    """
+    cases = [
+        ("a PR head whose lint run failed", "0.1.13-dev.gabc1234", 1, 0, False),
+        ("a PR head with validate and lint passing", "0.1.13-dev.gabc1234", 1, 1, True),
+        ("a main commit with no lint run at all", "0.1.13-main.gabc1234", 1, 0, True),
+        ("a main commit with no validate run", "0.1.13-main.gabc1234", 0, 1, False),
+        ("a PR head with no validate run", "0.1.13-dev.gabc1234", 0, 1, False),
+    ]
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = os.path.join(tmp, "gh")
+        open(stub, "w").write('#!/bin/bash\ncase "$2" in\n  *workflows/validate.yaml/*) echo "$STUB_VALIDATE" ;;\n'
+                              '  *workflows/lint.yaml/*) echo "$STUB_LINT" ;;\n  *) echo "stub gh: unexpected $*" >&2; exit 9 ;;\nesac\n')
+        os.chmod(stub, 0o755)
+        for label, version, v, l, want_ok in cases:
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], VERSION=version, SHA="abc", 
+                       GITHUB_REPOSITORY="o/r", STUB_VALIDATE=str(v), STUB_LINT=str(l))
+            r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            if (r.returncode == 0) != want_ok:
+                out.append("the gate %s %s (rc %d)" % ("accepts" if r.returncode == 0 else "refuses", label, r.returncode))
+    return out
+
+
 def workflow_problems(text):
     """Every reason prerelease.yaml (as text) breaks parts 1 and 2. Empty: it holds."""
     out = []
@@ -158,8 +189,10 @@ def workflow_problems(text):
     restamp = [i for i, r in enumerate(runs) if "examples/nova-composition/*.yaml" in r and re.search(
         r'sed -E "s\|\^apiVersion: composition\\\.krateo\\\.io/<APIVERSION>\[\[:space:\]\]\*\(#\.\*\)\?\\\$\|apiVersion: \$\{SERVED\}\|"', r)]
     survivor = [i for i, r in enumerate(runs) if "grep -Eq '^apiVersion:.*<APIVERSION>'" in r]
-    gate = [i for i, r in enumerate(runs) if "workflows/validate.yaml/runs" in r and 'conclusion == "success"' in r
-            and '-eq 0' in r]
+    gate = [i for i, r in enumerate(runs) if "need=(validate.yaml)" in r and "workflows/${wf}/runs" in r
+            and 'conclusion == "success"' in r and '-eq 0' in r]
+    for i in gate:
+        out.extend(gate_problems(runs[i]))
     agree = [i for i, r in enumerate(runs) if 'composition.krateo.io/v${cd_version//./-}" = "${SERVED}"' in r]
     if not restamp:
         out.append("never restamps examples/nova-composition to the served apiVersion ${SERVED}")
@@ -365,6 +398,9 @@ MUTATE = [
      'mkdir'),
     ("no example survivor assertion", "if grep -Eq '^apiVersion:.*<APIVERSION>'", "if grep -Eq '^apiVersion:.*<NEVERPRESENT>'"),
     ("no validate gate", 'if [ "${ok}" -eq 0 ]; then', 'if false; then'),
+    ("lint exempt for every ref", "            *) need+=(lint.yaml) ;;\n", "            *) ;;\n"),
+    ("lint required for main commits too", "            *-main.g*) ;;\n", "            *-main.g*) need+=(lint.yaml) ;;\n"),
+    ("lint required only when a lint run exists", "            *) need+=(lint.yaml) ;;\n", "            *) ls=$(gh api \"repos/${GITHUB_REPOSITORY}/actions/workflows/lint.yaml/runs?head_sha=${SHA}\" --jq '.total_count'); [ \"$ls\" = 0 ] || need+=(lint.yaml) ;;\n"),
     ("no agreement check", '[ "composition.krateo.io/v${cd_version//./-}" = "${SERVED}" ]', "true"),
     ("no artifact", "        uses: actions/upload-artifact@", "        uses: actions/cache@"),
     ("an upload before the restamp", "      - name: Stage the files a live test applies\n",

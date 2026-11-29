@@ -73,22 +73,35 @@ jobs:
           echo "pre-release ${version} of ${sha}"
 
       # The same refusal as a release (PUBLISHING.md rule 10): a commit no gate ran against is not worth a live test.
-      # IT ASKS validate.yaml, NOT lint.yaml, AND THAT IS A DEPARTURE FROM THE SIBLING. lint.yaml here triggers on
-      # pull_request and dispatch only, so a squash-merged commit on main never has a lint run and the gate would
-      # refuse every commit on main. validate.yaml runs on pull_request AND on push to main, so both a PR head (which
-      # gets -dev) and a merged commit (which gets -main) can have a successful run to find.
-      - name: The commit must have passed validate
+      #
+      # validate.yaml is required ALWAYS: it runs on pull_request AND on push to main, so a PR head (which gets -dev)
+      # and a merged commit (which gets -main) can both have a successful run.
+      #
+      # lint.yaml is required UNLESS the commit is on main (a -main version, which hack/release-version.sh derive measured
+      # against origin/main). lint.yaml triggers on pull_request and dispatch only, so a squash-merged commit on main
+      # never has a lint run and requiring one would refuse every -main pre-release; a PR head always has one, so
+      # shellcheck, kubeconform, lint-docs and pinned-uses are enforced where a pre-release is actually wanted. Keyed on
+      # "is this a main commit" and NOT on "does a lint run exist", which dispatching before lint finishes would dodge,
+      # and not on "either workflow", which a PR head whose lint FAILED would pass on validate alone.
+      - name: The commit must have passed validate, and lint unless it is on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          runs="repos/${GITHUB_REPOSITORY}/actions/workflows/validate.yaml/runs?head_sha=${SHA}&per_page=100"
-          ok="$(gh api "$runs" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
-          echo "successful validate runs on ${SHA}: ${ok}"
-          if [ "${ok}" -eq 0 ]; then
-            echo "::error::validate never succeeded on ${SHA}. Dispatch validate.yaml on this commit, confirm it passes, then re-run."
-            exit 1
-          fi
+          need=(validate.yaml)
+          case "${VERSION}" in
+            *-main.g*) ;;
+            *) need+=(lint.yaml) ;;
+          esac
+          for wf in "${need[@]}"; do
+            runs="repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?head_sha=${SHA}&per_page=100"
+            ok="$(gh api "$runs" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+            echo "successful ${wf} runs on ${SHA}: ${ok}"
+            if [ "${ok}" -eq 0 ]; then
+              echo "::error::${wf} never succeeded on ${SHA}. Dispatch ${wf} on this commit, confirm it passes, then re-run."
+              exit 1
+            fi
+          done
 
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
