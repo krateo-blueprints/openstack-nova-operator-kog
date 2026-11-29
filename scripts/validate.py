@@ -1871,8 +1871,8 @@ def verify_every_script_is_exercised(errors):
     scripts' self-tests ran only from `workflow_dispatch`, `schedule` or `release`
     workflows, including the instrument behind every apiKey safety claim in the
     docs. A workflow that cannot fire on a PR now contributes nothing. Covered
-    means: a workflow with a `pull_request` trigger, or a `push` that is not
-    tags-only, invokes the script; or a script THAT covers invokes it, one level
+    means: a workflow with a `pull_request` trigger (its `paths:` filter, if any,
+    universal), or a `push` that is not tags-only, invokes the script; or a script THAT covers invokes it, one level
     down, by name or through a variable (see invoked_via_variable for why the
     second form matters: a harness that runs its subject as `bash "$script"`
     names it only in an assignment).
@@ -1889,41 +1889,51 @@ def verify_every_script_is_exercised(errors):
     by-name route off, the lazy prefix) are each caught: seven by the fixture,
     and `on` read as a string by the no-PR-workflow check beside it.
 
-    KNOWN LIMITS, measured or read, not fixed. THREE FAIL SAFE (a false finding,
-    which costs a reader five minutes) AND ONE DOES NOT:
+    A `paths:` FILTER COUNTS ONLY IF IT IS UNIVERSAL (closed 2026-11-29). A
+    `pull_request` trigger whose `paths:` is `**` is a PR-time route; one narrowed
+    to, say, `docs/**`, one with `paths-ignore`, and one with a negated entry are
+    not, because they do not run on every PR. This used to be the one bound that
+    OVER-covered and was merely documented: narrowing lint.yaml's filter would
+    have left every script covered only through it (publish-release-assets.sh,
+    via test-publish-release-assets.sh) reading as covered. Now that edit makes
+    those scripts uncovered, and the screen says so in the PR that narrows the
+    filter. The property is "no script's sole coverage is a conditionally-running
+    workflow", not "lint.yaml's filter equals `**`": a narrowing that leaves every
+    script with another route stays green. lint.yaml's filter is `**` today, so
+    nothing newly fails. The fixture holds both halves (narrowed -> uncovered,
+    universal -> covered).
 
-      * a job or step gated by `if: github.event_name == 'workflow_dispatch'`
-        inside a PR-time workflow still counts; no workflow here does that. This
-        one also OVER-covers, but needs a PR-time workflow to carry a dispatch-only
-        step, which none does (the `if:`s in them are `always()` and
-        `== 'pull_request'`, read 2026-11-29).
-      * `workflow_call` and `workflow_run` are not treated as PR-time. That
-        under-covers, so it fails safe. NO INSTANCE IN THIS REPOSITORY, measured
-        2026-11-29 three ways: no workflow declares either trigger (the one
-        `workflow_runs` hit, prerelease.yaml:164, is a `gh api` jq string, not a
-        trigger); `uses: ./...` returns nothing, so no local reusable call exists;
-        and every reusable call crosses into another repository
-        (krateo-platformops/.github, krateo-blueprints/charts), whose scripts this
-        screen does not enumerate.
-      * one level of indirection only, and a variable passed through a helper
-        function is not traced. Such a script reads as UNCOVERED and the screen
-        fails LOUD, deliberately: a false finding costs a reader five minutes,
-        while a false pass left 15 scripts' self-tests unexercised for months
-        (this screen's own history, above). It is built to complain rather than
-        to assume.
+    KNOWN LIMITS, measured or read, not fixed. Each is labelled on the bound
+    itself: FAIL-SAFE means the screen complains about something that is fine (a
+    false finding, five minutes of a reader's time); OVER-COVER means it passes
+    something that is not covered, which HIDES holes and is the direction this
+    screen exists to prevent. There is deliberately no total here: a count in
+    prose goes stale the moment a bound is added, and a per-item label cannot.
 
-    THE ONE THAT DOES NOT FAIL SAFE, AND THE ONE MOST LIKELY TO BITE: a
-    `pull_request` trigger with a `paths:` filter counts as PR-time although it
-    does not run on every PR. That OVER-covers, which is the direction that
-    HIDES holes, and it is one edit away. lint.yaml's filter is `**` today
-    (`pull_request: paths: ["**"]`), so every PR runs it; narrowing it to, say,
-    `docs/**` would leave every script covered only through lint.yaml (for
-    example publish-release-assets.sh, via test-publish-release-assets.sh)
-    reading as covered while no PR touching other paths runs it. The screen
-    would be weakened by an edit to a DIFFERENT FILE, and nobody editing
-    lint.yaml has any reason to suspect that a screen in validate.py depends on
-    that filter being `**`. If lint.yaml's `paths:` ever changes, re-read this
-    screen. Not enforced here: that would be a behaviour change, not a record.
+      * OVER-COVER. A job or step gated by
+        `if: github.event_name == 'workflow_dispatch'` inside a PR-time workflow
+        still counts. No instance: the `if:`s in the PR-time workflows are
+        `always()` and `== 'pull_request'` (read 2026-11-29). Closing it needs the
+        screen to evaluate step-level conditions, a much larger change.
+      * FAIL-SAFE. `workflow_call` and `workflow_run` are not treated as PR-time,
+        so a script reached only through one reads as uncovered. NO INSTANCE IN
+        THIS REPOSITORY, measured 2026-11-29 three ways: no workflow declares
+        either trigger (the one `workflow_runs` hit, prerelease.yaml:164, is a
+        `gh api` jq string, not a trigger); `uses: ./...` returns nothing, so no
+        local reusable call exists; and every reusable call crosses into another
+        repository (krateo-platformops/.github, krateo-blueprints/charts), whose
+        scripts this screen does not enumerate.
+      * FAIL-SAFE. One level of indirection only, and a variable passed through a
+        helper function is not traced. Such a script reads as UNCOVERED and the
+        screen fails LOUD, deliberately: a false finding costs a reader five
+        minutes, while a false pass left 15 scripts' self-tests unexercised for
+        months (this screen's own history, above). It is built to complain rather
+        than to assume.
+      * OVER-COVER. A `branches:` filter on `pull_request` is not evaluated, so a
+        workflow that only runs for PRs targeting `main` counts for all of them.
+        Harmless while every PR targets `main`, and no script's coverage depends
+        on it today: the two workflows that carry one (repository-standard.yaml,
+        security.yml) have no `run:` steps of their own (read 2026-11-29).
     """
     exempt = {
         "hack/probe-361.sh":
@@ -1994,19 +2004,49 @@ def verify_every_script_is_exercised(errors):
             return {str(k): None for k in on}
         return dict(on) if isinstance(on, dict) else {}
 
+    def filter_is_universal(cfg):
+        """Does this event's `paths:` filter let EVERY change through?
+
+        A `pull_request` (or `push`) with `paths: ["docs/**"]` runs only when a
+        matching file changes, so a script covered only through it is exercised by
+        SOME pull requests and not others -- which is not coverage. Universal means
+        no `paths`/`paths-ignore` at all, or a `paths` list holding `**` (or
+        `**/*`) with no negated `!` entry. `paths-ignore` is always narrowing.
+        """
+        if not isinstance(cfg, dict):
+            return True
+        if "paths-ignore" in cfg:
+            return False
+        paths = cfg.get("paths")
+        if paths is None:
+            return True
+        if not isinstance(paths, list):
+            return False
+        pats = [str(x) for x in paths]
+        return (any(x in ("**", "**/*") for x in pats)
+                and not any(x.startswith("!") for x in pats))
+
     def runs_on_pull_requests(trig):
-        """Can this trigger set fire on a PULL REQUEST or a BRANCH push?
+        """Can this trigger set fire on EVERY pull request or branch push?
 
         This is the whole point of the screen. `workflow_dispatch`, `schedule`,
         `release` and a push filtered to TAGS only cannot be reached by a pull
         request, so a script invoked only from them is covered by nothing a PR
         can touch. (An unfiltered `push`, or one with `branches`, fires on
         branch pushes and counts. `push` with only `tags` does not.)
+
+        A `paths:` filter counts only if it is UNIVERSAL (filter_is_universal).
+        That closes the one bound of this screen that used to OVER-cover: a
+        narrowed filter on lint.yaml would have left publish-release-assets.sh
+        reading as covered while PRs touching other paths never ran it.
         """
-        if "pull_request" in trig or "pull_request_target" in trig:
-            return True
+        for event in ("pull_request", "pull_request_target"):
+            if event in trig and filter_is_universal(trig[event]):
+                return True
         if "push" in trig:
             cfg = trig["push"]
+            if not filter_is_universal(cfg):
+                return False
             if not isinstance(cfg, dict):
                 return True
             if "branches" in cfg or "branches-ignore" in cfg:
@@ -2251,7 +2291,9 @@ def verify_every_script_is_exercised(errors):
                   "hack/branch_push.sh", "hack/str_push.sh", "hack/list_pr.sh",
                   "hack/subject.sh", "hack/viapy.sh", "hack/assigned_only.sh",
                   "hack/prose_only.sh", "hack/openonly.sh", "hack/chain_a.sh",
-                  "hack/chain_b.sh"]
+                  "hack/chain_b.sh", "hack/narrow_subject.sh", "hack/narrow_harness.sh",
+                  "hack/wide_subject.sh", "hack/wide_harness.sh", "hack/ignore_only.sh",
+                  "hack/negated_only.sh", "hack/push_narrow_only.sh"]
     def fx_doc(on, *runs):
         # `on` is keyed by the BOOLEAN True, as PyYAML parses a real workflow.
         return {True: on, "jobs": {"j": {"steps": [{"run": r} for r in runs]}}}
@@ -2269,6 +2311,20 @@ def verify_every_script_is_exercised(errors):
         "branch.yaml": fx_doc({"push": {"branches": ["main"]}}, "bash hack/branch_push.sh"),
         "str.yaml": fx_doc("push", "bash hack/str_push.sh"),
         "list.yaml": fx_doc(["pull_request", "workflow_dispatch"], "bash hack/list_pr.sh"),
+        # THE FILTER ARMS. The same shape twice, differing only in the filter: a
+        # NARROWED `paths:` must leave the script reachable only through it
+        # UNCOVERED, a UNIVERSAL one must cover it. Without the second, the first
+        # proves the screen can fire and not that it can tell the cases apart.
+        "narrow.yaml": fx_doc({"pull_request": {"paths": ["docs/**"]}},
+                              "bash hack/narrow_harness.sh"),
+        "wide.yaml": fx_doc({"pull_request": {"paths": ["**"]}},
+                            "bash hack/wide_harness.sh"),
+        "ignore.yaml": fx_doc({"pull_request": {"paths-ignore": ["docs/**"]}},
+                              "bash hack/ignore_only.sh"),
+        "negated.yaml": fx_doc({"pull_request": {"paths": ["**", "!docs/**"]}},
+                               "bash hack/negated_only.sh"),
+        "pushnarrow.yaml": fx_doc({"push": {"branches": ["main"], "paths": ["src/**"]}},
+                                  "bash hack/push_narrow_only.sh"),
     }.items()}
     fx_text = {
         "hack/harness.sh": 'here="$(dirname "$0")"\nscript="$here/subject.sh"\nbash "$script" a\n'
@@ -2280,18 +2336,25 @@ def verify_every_script_is_exercised(errors):
                        'print(open(OPEN).read())\n'
                        'subprocess.run(["bash", other])\n',
         "hack/chain_a.sh": "bash hack/chain_b.sh\n",
+        "hack/narrow_harness.sh": 'here="$(dirname "$0")"\nscript="$here/narrow_subject.sh"\n'
+                                  'bash "$script"\n',
+        "hack/wide_harness.sh": 'here="$(dirname "$0")"\nscript="$here/wide_subject.sh"\n'
+                                'bash "$script"\n',
     }
     # openonly.sh: pyh.py assigns its path and runs an interpreter call on some
     # OTHER bare name, but only open()s this one -- that must not count.
     fx_expect_uncovered = sorted(["hack/dispatch_only.sh", "hack/sched_only.sh",
                                   "hack/tag_only.sh", "hack/assigned_only.sh",
-                                  "hack/prose_only.sh", "hack/openonly.sh"])
+                                  "hack/prose_only.sh", "hack/openonly.sh",
+                                  "hack/narrow_subject.sh", "hack/narrow_harness.sh",
+                                  "hack/ignore_only.sh", "hack/negated_only.sh",
+                                  "hack/push_narrow_only.sh"])
     fx_got, _ = analyse(fx_wf, fx_text, fx_scripts)
     fx_unc = sorted(x for x in fx_scripts if x not in fx_got)
     fx_must_cover = {"hack/direct.sh", "hack/harness.sh", "hack/pyh.py",
                      "hack/branch_push.sh", "hack/str_push.sh", "hack/list_pr.sh",
                      "hack/subject.sh", "hack/viapy.sh", "hack/chain_a.sh",
-                     "hack/chain_b.sh"}
+                     "hack/chain_b.sh", "hack/wide_subject.sh", "hack/wide_harness.sh"}
     if fx_unc != fx_expect_uncovered or not fx_must_cover <= set(fx_got):
         errors.append(
             "validate.py: the script-coverage classifier fails its fixture. "
@@ -2314,6 +2377,11 @@ def verify_every_script_is_exercised(errors):
             ({True: "push"}, True),
             ({True: ["pull_request", "workflow_dispatch"]}, True),
             ({True: {"pull_request": {"paths": ["**"]}}}, True),
+            ({True: {"pull_request": {"paths": ["docs/**"]}}}, False),
+            ({True: {"pull_request": {"paths": ["**", "!docs/**"]}}}, False),
+            ({True: {"pull_request": {"paths-ignore": ["docs/**"]}}}, False),
+            ({True: {"pull_request": {"branches": ["main"]}}}, True),
+            ({True: {"pull_request": {"paths": ["docs/**"]}, "push": {"branches": ["main"]}}}, True),
             ({True: {"release": {"types": ["published"]}}}, False)):
         if runs_on_pull_requests(triggers_of(probe)) is not want:
             errors.append("validate.py: the trigger classifier reads %r as "
