@@ -114,6 +114,7 @@ mechanism, from upstream source, is in
 > | `1.0.0` | **yes** (3 mentions, 17284 B) | removed | fixed — measured here by run `46264433049`; **not a compatibility statement (below)** |
 > | `1.0.1` | **yes** (3 mentions, 17284 B) | removed | fixed — measured here by run `46264433049` |
 > | `1.1.0` | **yes** (3 mentions, **19836 B**) | removed | fixed — measured here by run `46264433049`; **the consumer file grew 2552 bytes, see below** |
+> | `1.2.0` | **yes** (3 mentions, 19836 B) | removed | fixed — measured here on 2026-11-29 by run `46312624082`; consumer byte-identical in size to `1.1.0`, deriver and `types.go` unchanged; **a reading, not a recommendation to run `1.2.0`** |
 >
 > **HOW TO READ THE TABLE: every row is either MEASURED or UNKNOWN, and a gap is not a pass.**
 > Safety here is **not monotonic** — `0.53.0` and `0.54.0` are broken while `0.52.0` and
