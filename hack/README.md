@@ -86,6 +86,7 @@ without failing. Keep the commands here in the same form CI invokes them.
     bash hack/apikey-arm-lib.sh --self-test
     python3 hack/check-doc-rendering.py --self-test
     python3 hack/validate-shared-preflight.py --self-test
+    python3 hack/assert-release-cd.py --self-test
     python3 hack/validate-prerelease-channel.py    # mutates prerelease.yaml; every mutation must be caught
     bash hack/probe-extension-passthrough.sh --self-test
     python3 hack/check-doc-rendering.py    # needs network + gh auth, not a cluster

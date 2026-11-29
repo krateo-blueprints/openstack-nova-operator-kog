@@ -151,6 +151,19 @@ rather than left as `CHART_VERSION`, an `oci://` url, naming *this* chart, and
 the expected apiVersion/kind. A CompositionDefinition pointing at somebody
 else's chart would still reach `Available`, which is why the name is asserted.
 
+**The check itself is exercised before a release, not only during one.**
+`validate.yaml` runs `python3 hack/assert-release-cd.py --self-test` on every pull
+request: one passing fixture (this repo's own `chart/compositiondefinition.yaml`,
+stamped) and one failing fixture per check, each required to be refused for its own
+reason only. Before that, the script's only execution was `released.yaml`, after the
+release was published, so a wrong assertion would have been discovered at the one
+moment it could not be undone quietly. Two of the four checks (a surviving placeholder
+and, in effect, the version) are also guaranteed before upload by the `assets` job
+above, which refuses a placeholder after stamping; the `oci://` url, the chart name and
+the apiVersion/kind are asserted nowhere else. Note that the script names this repo's
+chart literally, so a chart rename must reach it (the self-test fails if
+`chart/Chart.yaml`'s name stops matching).
+
 ## Bumping the `oasgen-provider` pin
 
 **This is not part of cutting a tag.** It is here because it is the one change in
