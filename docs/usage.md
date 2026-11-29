@@ -98,7 +98,7 @@ $ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operat
 > version     0.1.12  created 2026-11-26T02:31:28.518707853Z
 > appVersion  0.1.12
 > digest      5dfb9e9685e3fa042c023663371acf056fbd9252da3e7931ad75888712324afa
-> sources     https://github.com/krateo-blueprints/openstack-nova-operator-kog
+> sources     https://github.com/krateo-blueprints/openstack-nova-provider-kog
 > icon        https://raw.githubusercontent.com/krateo-platformops/.github/main/brand/logo.svg
 > ```
 >

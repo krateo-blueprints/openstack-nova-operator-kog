@@ -31,9 +31,9 @@ keywords:
   - ovh
   - operator
   - compute
-home: https://github.com/krateo-blueprints/openstack-nova-operator-kog
+home: https://github.com/krateo-blueprints/openstack-nova-provider-kog
 sources:
-  - https://github.com/krateo-blueprints/openstack-nova-operator-kog
+  - https://github.com/krateo-blueprints/openstack-nova-provider-kog
 maintainers:
   - name: krateo
 # The icon is published into the helm index and rendered on the portal Marketplace card.
@@ -50,7 +50,7 @@ annotations:
   # org standard R3: a chart that ships its CompositionDefinition inside chart/ is not required to be named after
   # the repository, but this annotation must equal https://github.com/krateo-blueprints/<live repository name>.
   # Change it, `home` and `sources` together when the repository is renamed.
-  krateo.io/source-repo: https://github.com/krateo-blueprints/openstack-nova-operator-kog
+  krateo.io/source-repo: https://github.com/krateo-blueprints/openstack-nova-provider-kog
   krateo.io/category: compute
   krateo.io/display-name: OpenStack Nova KOG
   krateo.io/maturity: beta

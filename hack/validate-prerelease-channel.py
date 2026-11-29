@@ -3,7 +3,7 @@
 
     hack/validate-prerelease-channel.py [repo-root]
 
-Adapted from krateo-blueprints/openstack-nova-operator-kog hack/validate-prerelease-channel.py, itself adapted from
+Adapted from krateo-blueprints/openstack-nova-provider-kog hack/validate-prerelease-channel.py, itself adapted from
 krateo-blueprints/rook-ceph-blueprint at 2f4ce94.
 
 prerelease.yaml publishes a commit's chart to GHCR at X.Y.Z-main.g<sha7>, with the stamped CompositionDefinition and
