@@ -102,11 +102,27 @@ RULES = {
     "min_usable_draws": 1,
     # hint_s PROVENANCE, and what KIND of number it is. 15.0 is a DURATION, read from
     # source and not fitted to observations: `const RecheckWhenWaiting = 15 *
-    # time.Second` at recheck.go:30 (core-provider; value read by the ironic
-    # session, 2026-11-28). It is deliberately NOT fetched at run time: a network
-    # read at classification time would let an offline-testable classifier VOID for
-    # a reason unrelated to the measurement. A dated, source-cited constant is the
-    # trade. If upstream changes it, this line and its date change in a PR.
+    # time.Second` at oasgen-provider
+    # go/rest-dynamic-controller/internal/controllers/recheck.go:30. It reached us twice:
+    # first as a RELAY from the ironic session (2026-11-28), which named the repository
+    # as core-provider; THAT ATTRIBUTION WAS WRONG (core-provider has no recheck.go, only
+    # composition/deletionrecheck.go, by complete tree enumeration), while the value and
+    # the line number were right. It was then READ DIRECTLY from the oasgen-provider
+    # file at tag 0.99.0 (2026-11-29: 8990 bytes, line 30). It is deliberately NOT
+    # fetched at run time: a network read at classification time would let an
+    # offline-testable classifier VOID for a reason unrelated to the measurement. A
+    # dated, source-cited constant is the trade. If upstream changes it, this line and
+    # its date change in a PR.
+    #
+    # THE HINT DOES NOT EXIST AT MOST VERSIONS THIS REPOSITORY PERMITS. recheck.go is
+    # ABSENT at oasgen-provider 0.74.0 and 0.98.0 and PRESENT from 0.99.0 (README.md
+    # fetched at each ref as the control, so those are real absences). This repo
+    # declares a FLOOR, `oasgen-provider >= 0.52.0` except 0.53.0 and 0.54.0, not a pin.
+    # The arm is still sound without the hint because the test is `gap >= hint_s` and
+    # never a band: a missing hint makes it WEAKER, not wrong. Without the hint the gaps
+    # are far larger than 15 s, so a `>=` lower bound still holds. The contrast that
+    # shows the hint firing is a peer's fleet: 69/138/156/179/227 s at 0.98.0 against
+    # 15.00/15.00/15.08/15.35/15.48 s at 0.99.0.
     #
     # WHY THIS NOTE EXISTS. The ironic session's own working note said
     # "RecheckAfter=0 at 0.98.0 vs 10 at 0.99.0". THE 10 WAS A COUNT OF OCCURRENCES

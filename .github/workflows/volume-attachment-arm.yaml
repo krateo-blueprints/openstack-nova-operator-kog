@@ -29,11 +29,20 @@ name: volume-attachment-arm
 # Runs on a runner, not the shared laptop: it needs a cluster, and a CI job costs
 # nobody else their CPU.
 
+# THE 0.74.0 DEFAULT IS A DELIBERATE, MEASURED REFERENCE POINT, not "the installer's
+# pin" (the installer now pins 0.98.0; it pinned 0.74.0 when this arm was written, which
+# is why the description used to say so). It stays at 0.74.0 because the kind node image
+# below, kindest/node:v1.36.1, is proven against what oasgen-provider-crds 0.74.0
+# accepts: moving the oasgen version would drag the node-image question along with it,
+# a second uncontrolled variable in an arm whose value is being controlled. Both of this
+# arm's runs (2026-11-21) were at 0.74.0. Nothing here has been run at 0.98.0; to measure
+# there, dispatch with oasgen=0.98.0 and treat a kubeVersion refusal as the node image,
+# not as a finding.
 on:
   workflow_dispatch:
     inputs:
       oasgen:
-        description: "oasgen-provider version to measure. 0.74.0 is what the Krateo installer ships."
+        description: "oasgen-provider version to measure. 0.74.0 is a deliberate reference point (see the comment above); the installer now pins 0.98.0."
         required: false
         default: "0.74.0"
 

@@ -252,8 +252,9 @@ jobs:
           # external-create-pending" without a version bound, which is wrong at
           # the versions we run: the latch lives in unstructured-runtime and only
           # from v1.22.0 (oasgen 0.75.0) to v1.27.1 (0.83.1). At our floor and at
-          # the installer's 0.74.0, SetExternalCreateFailed is unconditional, so a
-          # 404 CLEARS it. See docs/e2e.md for the measurement.
+          # 0.74.0 (the installer's pin when this was measured; it now pins 0.98.0,
+          # which is past that window but was not itself measured),
+          # SetExternalCreateFailed is unconditional, so a 404 CLEARS it. See docs/e2e.md for the measurement.
           #
           # THE SCREEN IS UNAFFECTED: a 404 on every create is a broken install
           # whether or not it also latches, and inside that window it is
