@@ -462,6 +462,15 @@ jobs:
       - name: The render harness must refuse rather than touch a cluster it did not create
         run: bash hack/render-check.sh --selftest
 
+      # The fingerprint comparison in smoke.yaml needs a cluster, so it cannot
+      # run here -- but every way it can refuse, and every way its instrument can
+      # fail without passing, is exercised offline: a new/changed/removed
+      # `default`, shape drift, an empty/truncated/unparseable baseline, a missing
+      # or expired or failed main run, and each way to misuse an ACK. Each arm was
+      # mutation-tested (blinding the default reader turns this red).
+      - name: The CRD fingerprint comparison must refuse a changed schema and fail safe on a bad baseline
+        run: python3 hack/crd-shape-diff.py --self-test
+
       # No probe in this repo deleted a managed CR and asserted the vendor
       # resource was gone and the finalizer released -- checked by reading every
       # `delete` line in all seven, each of which is teardown or a GC control.
