@@ -250,7 +250,8 @@ Substitute the value you read back:
 >
 > *Attribution:*
 >
-> - **Measured here:** the local grep above, and only that.
+> - **Measured here:** the local grep above, and the negative arm of the stamping
+  behaviour (run `46318989206`, recorded in the sub-bullets below). Nothing else.
 > - **Third-hand, not verified here:** a cluster census of oasgen-generated CRs found
 >   **439 status samples across 23 kinds, none carrying the `observedGeneration` key**.
 >   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
@@ -310,6 +311,7 @@ Substitute the value you read back:
     that the gate exists, and the discriminating observation is within a **single** pass:
     the status write that produced `conditions` is the same write an unconditional stamp
     would have ridden along in. One pass establishes it, so the result is not provisional.
+    (This reasoning is the upstream maintainers'; we accepted it.)
     The t1 reading 300s later is reported as "still absent", with the resync measured at 180s.
   - **Two distinct failure modes, not six samples of one (measured here, by a separate
     read from the `has("conditions")` control):** `Ready` is present on all six Kinds,
