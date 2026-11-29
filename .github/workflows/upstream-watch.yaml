@@ -3,7 +3,7 @@ name: upstream-watch
 # Does the NEWEST usable oasgen-provider release still render this chart?
 #
 # WHY A SCHEDULE AND NOT A MATRIX ARM. Our smoke matrix pins two frozen
-# versions: the declared floor (0.52.0) and the platform pin (0.74.0). Every
+# versions: the declared floor (0.52.0) and the platform pin (0.98.0, installer 0.3.728 read 2026-11-29). Every
 # break that cost anyone time this week was in a BRAND-NEW release:
 #
 #   0.85.0   `- name: health` indented one level too deep -> the rdc Deployment
@@ -260,5 +260,5 @@ jobs:
           echo "::warning::read the conditions dumped above: that is either an upstream"
           echo "::warning::regression or a genuine incompatibility with this chart, and the"
           echo "::warning::schemaWarnings usually say which."
-          echo "::warning::Our declared floor (0.52.0) and platform pin (0.74.0) are tested"
+          echo "::warning::Our declared floor (0.52.0) and platform pin (0.98.0) are tested"
           echo "::warning::separately by smoke.yaml and are unaffected by this result."

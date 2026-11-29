@@ -2,7 +2,7 @@
 """Resolve the newest oasgen-provider release that is actually usable.
 
 WHY THIS EXISTS. Our smoke matrix pins two versions: the declared floor
-(`0.52.0`) and the platform pin (`0.74.0`). Both are frozen, and **every break
+(`0.52.0`) and the platform pin (`0.98.0`, installer 0.3.728, read 2026-11-29). Both are frozen, and **every break
 that cost anyone time this week was in a BRAND-NEW release**:
 
   0.85.0   `- name: health` indented one level too deep -> the rdc Deployment

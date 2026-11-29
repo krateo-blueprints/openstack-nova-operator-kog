@@ -73,7 +73,7 @@ jobs:
           - arm: floor
             oasgen: "0.52.0"
           - arm: platform
-            oasgen: "0.74.0"      # installer 0.3.673, read at the tag 2026-11-18
+            oasgen: "0.98.0"      # installer 0.3.728 chart/files/component-pins.yaml (oasgen-provider and -crds both 0.98.0), read at the tag 2026-11-29
     name: smoke (${{ matrix.arm }} / oasgen ${{ matrix.oasgen }})
     env:
       OASGEN_VERSION: ${{ matrix.oasgen }}

@@ -1961,6 +1961,50 @@ chart sends no microversion header, so Nova serves 2.1 and refuses a body
 carrying either, with `Additional properties are not allowed` —
 `verify_no_request_field_above_microversion_baseline` keeps them out.
 
+## Booting on a pre-created Neutron port (`networks[].port`)
+
+> [!WARNING]
+> **Not yet measured against a real Nova.** The field is declared from Nova's own
+> schema; nobody has yet run it. The two open readings below are pending the
+> openstack-as-a-service live run (issue #283). Treat both as unverified until
+> they are recorded here.
+
+`spec.server.networks[]` accepts `port`, a Neutron port UUID, alongside `uuid`.
+That makes a three-step wiring possible with **no lookup**:
+
+1. A `NeutronPort` CR is created first, carrying the security groups.
+2. `NovaServer` boots with `networks: [{port: <that port's status id>}]`.
+3. `NeutronFloatingIP` takes the same port id.
+
+Why no lookup matters: the alternative is finding the auto-created port by
+`device_id`, which is a Neutron query returning a LIST. "Exactly one port for
+this device" is an assumption that holds until it does not. A declared port id
+is a fact; a looked-up one is a bet.
+
+`port` is a microversion 2.1 field (it is in Nova's base create schema; `tag`,
+by contrast, is added at 2.32), so it needs no microversion header. Nova sets
+`additionalProperties: False` on a networks entry, so an unknown key there is
+refused by the vendor, which is why the field is declared rather than passed
+through. `fixed_ip` is also 2.1 but is not declared.
+
+### Security groups belong on the port: EXPECTED, UNMEASURED
+
+The expectation is that, with a pre-created port, security groups are carried by
+the **port** and a server-level `security_groups` is ignored or has no effect on
+that port. **This is an expectation, not a measurement.** Nobody has measured
+what Nova does with a server-level `security_groups` next to a pre-existing port
+(applied, ignored or refused). The reading is pending the
+openstack-as-a-service live run.
+
+That behaviour may be **deployment-dependent**, since it can turn on Neutron's
+port-security configuration. When the reading lands it will name the cloud that
+produced it and must not be generalised to "Nova".
+
+Still to be measured, and pending that live run: (a) Nova accepting a uuid-less
+`networks: [{port: <id>}]` entry at 2.1 and attaching the server to that port,
+with a plain `{uuid}` entry as the control, and (b) the security-group question
+above.
+
 ## How a lost Lease presents: `/readyz` goes 503, then the pod goes NotReady
 
 Each generated controller holds a Kubernetes **coordination Lease** for leader
