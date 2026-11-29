@@ -44,8 +44,11 @@ helm upgrade --install oasgen-provider \
 > reject this chart's security scheme. `apiKey` arrived in **0.19.0**.
 
 > [!NOTE]
-> **`0.74.0` here is the version the Krateo installer ships, and every install
-> page in this repo now names the same one.** This page used to say `0.52.0` —
+> **`0.74.0` here is the version the Krateo installer shipped when these pages
+> were aligned, and every install page in this repo names the same one. The
+> installer now pins `0.98.0`**; moving these pages, and the smoke `platform`
+> arm that runs `0.74.0`, to it is a decision and not a typo fix, so they still
+> say `0.74.0`. This page used to say `0.52.0` —
 > the declared **floor** — which was defensible on its own and confusing
 > alongside README and the quickstart, both of which said `0.74.0`. A reader
 > could not tell which number applied to them.
@@ -209,8 +212,9 @@ restarting, because the token is read per request.
   > | `0.75.0`–`0.83.1` | `v1.22.0`+ | guarded by `createCommittedNot(actionErr) \|\| !created.Requested` | **latches** |
   > | `0.84.0` | — | `404` joins the committed-not set | **clears again** |
   >
-  > **At this chart's floor (`0.52.0`) and at the version the Krateo installer
-  > ships (`0.74.0`), a `404`'d create CLEARS the stamp** — the guard does not
+  > **At this chart's floor (`0.52.0`) and at `0.74.0` (the version the Krateo
+  > installer shipped when this was measured; it now pins `0.98.0`, which is
+  > past the `0.84.0` row but was not itself read), a `404`'d create CLEARS the stamp** — the guard does not
   > exist yet, so the failure is recorded unconditionally and
   > `external-create-pending` stops being the newest marker. The `0.80.0`
   > measurement was correct for `0.80.0`, which sits inside the window.
