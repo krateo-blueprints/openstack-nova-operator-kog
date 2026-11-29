@@ -256,11 +256,15 @@ Substitute the value you read back:
 >   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
 >   relayed it to us. We have not re-run it, and it is a census of those fleets' kinds,
 >   not of this chart's.
-> - **Reported, not verified here:** oasgen-provider PR #1003 (reported merged as
->   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`) makes the field get stamped on
->   oasgen-generated CRs, and was reported as shipping in oasgen-provider **1.3.0**.
->   **So "nothing stamps it" holds for oasgen-provider releases before 1.3.0 only**; check
->   the version you run. Expected shape from 1.3.0, also peer-reported: present on a
+> - **Verified here (opened the commit):** oasgen-provider PR #1003 is merged to `main` as
+>   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`, committed 2026-11-29T20:46:06Z, subject
+>   "feat(rdc): stamp status.observedGeneration on a converged observe pass (issue 466)
+>   (#1003)". **It is in no release yet:** the `1.3.0` tag returned 404 at 2026-11-29
+>   ~20:53Z (the `1.1.0` tag resolved, as control). Shipping in 1.3.0 is **reported, not
+>   verified**, and a stated intention rather than a released fact; this will stop being
+>   true when the tag appears, so re-check. Until then every release leaves the field
+>   unstamped, and "nothing stamps it" holds for **oasgen-provider releases before the one
+>   that contains #1003**. Expected shape afterwards, peer-reported: present on a
 >   converged pass; still absent on a CR that never converged, on one whose last converged
 >   Observe predates its last generation change, and on one younger than a single resync.
 >   Absence there is expected, not a bug.
