@@ -3045,11 +3045,26 @@ def verify_no_request_field_above_microversion_baseline(errors):
     positive on a future response-only schema with an unusual name; the answer
     is to name it `*Summary`/`*Response` or to use `exempt` with a reason.
 
-    WHAT IS STILL NOT COVERED, stated rather than implied. Only fields that
-    CARRY an `x-nova-microversion` annotation are seen. A request field above
-    2.1 that nobody annotated passes: the screen checks the annotation's
-    direction, not the field's truth. That is a property of the discipline of
-    annotating, which nothing here enforces.
+    WHAT IS STILL NOT COVERED, and HOW BIG THAT IS (counted 2026-11-29).
+    Only fields that CARRY an `x-nova-microversion` annotation are seen; the
+    screen checks the annotation's direction, not the field's truth, so an
+    unannotated request field above 2.1 passes. The protection therefore rests
+    on an authoring convention with ONE instance in the repository:
+
+        x-nova-microversion across all of chart/assets/:   1
+        where:   keypair.yaml line 87, value "2.2",
+                 on a RESPONSE field (the schema above it is KeypairSummary)
+        in chart/assets/server.yaml, the file most in need of the guard:   0
+
+    So today the screen has ZERO subjects in its target class (a request field
+    annotated above 2.1). It is a reminder to whoever annotates, not cover for
+    whoever does not. Fixing the classification removed a structural blind spot
+    (Network, SecurityGroup and BlockDeviceMappingV2 were invisible as schemas);
+    it did not remove this dependency. A passing run on a PR that adds a request
+    field says nothing about that field's microversion unless the author wrote
+    the annotation. (A field in Nova's 2.1 base schema, such as a server
+    network's `port`, correctly needs none; that is the team lead's reading of
+    Nova, not re-checked here.)
     """
     import glob
     import re
@@ -3473,7 +3488,7 @@ def verify_chart_version_stamp_is_verified(errors):
     published -- is asserted where the published artifact is made: release-oci
     3.1.0's own stamp check reads the PACKAGE rather than the sed, and the dry
     run (46253819457) produced a tgz reported to show `version` and
-    `appVersion` stamped with 0 CHART_VERSION survivors. I did not open that
+    `appVersion` stamped with 0 CHART_VERSION survivors (the team lead's reading). I did not open that
     tgz; I confirmed the run succeeded.
     """
     # Arms for both patterns, in both directions.
@@ -4676,7 +4691,7 @@ def verify_release_dry_run_gates_every_mutation(errors):
 
     THE PUBLISH PROPERTY IS ASSERTED FOUR WAYS and this screen is the weakest:
     (1) this form check; (2) the channel's mutation suite above; (3) release-oci
-    3.1.0's own `mode` job, reported to refuse an empty or unknown `dry_run`
+    3.1.0's own `mode` job, reported (by the team lead) to refuse an empty or unknown `dry_run`
     before anything builds (not re-read here); (4) the two dry runs below.
 
     So this is a cheap FORM check run on every PR, and it catches the case it was
@@ -4684,12 +4699,12 @@ def verify_release_dry_run_gates_every_mutation(errors):
     itself -- "a rehearsal publishes nothing" -- is proven by RUNNING, not by
     this screen:
 
-      release path  run 46253819457 (dispatch, dry_run=true): 0.1.13 ABSENT
+      release path  run 46253819457 (dispatch, dry_run=true), per the team lead's reading: 0.1.13 ABSENT
                     from GHCR, control 0.1.12 PRESENT, `collect` and
                     `publish-index` skipped. Verified here: the run exists, is a
                     dispatch of `release`, succeeded, and those two jobs were
                     skipped. NOT re-verified here: the GHCR contents.
-      channel       run 46252581021 (prerelease, same shape, 0.1.13-main.gbfc67d9).
+      channel       run 46252581021 (prerelease, same shape, 0.1.13-main.gbfc67d9), a reading by the same person.
                     Verified here only that it exists and succeeded.
     """
     path = ".github/workflows/release.yaml"
