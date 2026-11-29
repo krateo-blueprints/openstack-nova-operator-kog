@@ -1828,9 +1828,10 @@ carrying either, with `Additional properties are not allowed` —
 ## Booting on a pre-created Neutron port (`networks[].port`)
 
 > [!WARNING]
-> **Unreleased and not yet measured against a real Nova.** The field is declared
-> from Nova's own schema; nobody has yet run it. See issue #283 and the two open
-> readings below.
+> **Not yet measured against a real Nova.** The field is declared from Nova's own
+> schema; nobody has yet run it. The two open readings below are pending the
+> openstack-as-a-service live run (issue #283). Treat both as unverified until
+> they are recorded here.
 
 `spec.server.networks[]` accepts `port`, a Neutron port UUID, alongside `uuid`.
 That makes a three-step wiring possible with **no lookup**:
@@ -1856,14 +1857,14 @@ The expectation is that, with a pre-created port, security groups are carried by
 the **port** and a server-level `security_groups` is ignored or has no effect on
 that port. **This is an expectation, not a measurement.** Nobody has measured
 what Nova does with a server-level `security_groups` next to a pre-existing port
-(applied, ignored or refused). The reading is expected from blueprint #307's live
-run.
+(applied, ignored or refused). The reading is pending the
+openstack-as-a-service live run.
 
 That behaviour may be **deployment-dependent**, since it can turn on Neutron's
 port-security configuration. When the reading lands it will name the cloud that
 produced it and must not be generalised to "Nova".
 
-Still to be measured before this ships: (a) Nova accepting a uuid-less
+Still to be measured, and pending that live run: (a) Nova accepting a uuid-less
 `networks: [{port: <id>}]` entry at 2.1 and attaching the server to that port,
 with a plain `{uuid}` entry as the control, and (b) the security-group question
 above.

@@ -58,8 +58,13 @@ components:
           type: string
           format: uuid
           description: >-
-            UUID of a pre-created Neutron port to attach the instance to. Use
+            ID of a pre-created Neutron port to attach the instance to. Use
             this instead of `uuid` to boot on a port you created first.
+            NOT YET MEASURED: whether Nova accepts a `networks` entry carrying
+            only `port`, with no `uuid`, at microversion 2.1 is read from
+            Nova's source and has not been run against a real Nova. It is
+            pending the openstack-as-a-service live run (issue #283); treat it
+            as unverified until then.
     SecurityGroup:
       type: object
       properties:
