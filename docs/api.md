@@ -259,16 +259,28 @@ Substitute the value you read back:
 > - **Verified here (opened the commit):** oasgen-provider PR #1003 is merged to `main` as
 >   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`, committed 2026-11-29T20:46:06Z, subject
 >   "feat(rdc): stamp status.observedGeneration on a converged observe pass (issue 466)
->   (#1003)". **It is in no release yet:** the `1.3.0` tag returned 404 at 2026-11-29
->   ~20:53Z (the `1.1.0` tag resolved, as control). Shipping in 1.3.0 is **reported, not
->   verified**, and a stated intention rather than a released fact; this will stop being
->   true when the tag appears, so re-check. Until then every release leaves the field
->   unstamped, and "nothing stamps it" holds for **oasgen-provider releases before the one
->   that contains #1003**. Expected shape afterwards, peer-reported: present on a
->   converged pass; still absent on a CR that never converged, on one whose last converged
->   Observe predates its last generation change, and on one younger than a single resync.
->   Absence there is expected, not a bug.
-> - **Verified here (opened the file):** Composition CRs are a different population
+>   (#1003)". **It is in `1.3.0`, and in no earlier release.**
+>   - **Verified here, 2026-11-29:** the `1.3.0` tag exists: commit `45407236f065`, cut
+>     2026-11-29T21:32:05Z, subject "docs(log): cut the 1.3.0 section and move the README
+>     pin (#1004)". Comparing `71bf0ecb1c2` against `1.3.0` gave `behind_by=1, ahead_by=0`
+>     (#1003 is an ancestor of the tag). Control: the same comparison against `1.2.0` gave
+>     `ahead_by=2` (#1003 is not in it), so the check discriminates.
+>   - **Bound:** releases **before `1.3.0`** leave the field unstamped. **`1.2.0` (cut
+>     19:05:26Z, before the 20:46:06Z merge) is the newest release that does.** It was the
+>     latest release when #1003 merged, so for about 2.5 hours "the latest release" and "the
+>     release with #1003" were different things.
+>   - **Dated record, kept as measured then (superseded above, not erased):** the `1.3.0`
+>     tag returned 404 at 2026-11-29 ~20:53Z (the `1.1.0` tag resolved, as control). That
+>     was true at that time and is no longer; the tag appeared at 21:32:05Z.
+>   - **The stamping behaviour itself is NOT measured here, and cannot be by this repo's
+>     harness.** The expected shape (peer-reported) is: present on a **converged** observe
+>     pass; still absent on a CR that never converged, on one whose last converged Observe
+>     predates its last generation change, and on one younger than a single resync. This
+>     repo's harness installs against an unroutable endpoint, so **no CR here ever
+>     converges**: we can observe the absent cases and structurally cannot observe the
+>     present one. That is a limit of our instrument, not an unmeasured oversight. Absence
+>     on the non-converged cases is expected, not a bug.
+- **Verified here (opened the file):** Composition CRs are a different population
 >   from the oasgen-generated CRs this page is about, and they do get the field:
 >   `statusprojection.SetObservedGeneration(mg)` is called at
 >   `go/composition-dynamic-controller/internal/composition/support.go:389` in
