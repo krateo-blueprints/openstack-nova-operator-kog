@@ -250,7 +250,8 @@ Substitute the value you read back:
 >
 > *Attribution:*
 >
-> - **Measured here:** the local grep above, and only that.
+> - **Measured here:** the local grep above, and the negative arm of the stamping
+  behaviour (run `46318989206`, recorded in the sub-bullets below). Nothing else.
 > - **Third-hand, not verified here:** a cluster census of oasgen-generated CRs found
 >   **439 status samples across 23 kinds, none carrying the `observedGeneration` key**.
 >   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
@@ -272,14 +273,62 @@ Substitute the value you read back:
 >   - **Dated record, kept as measured then (superseded above, not erased):** the `1.3.0`
 >     tag returned 404 at 2026-11-29 ~20:53Z (the `1.1.0` tag resolved, as control). That
 >     was true at that time and is no longer; the tag appeared at 21:32:05Z.
->   - **The stamping behaviour itself is NOT measured here, and cannot be by this repo's
->     harness.** The expected shape (peer-reported) is: present on a **converged** observe
->     pass; still absent on a CR that never converged, on one whose last converged Observe
->     predates its last generation change, and on one younger than a single resync. This
->     repo's harness installs against an unroutable endpoint, so **no CR here ever
->     converges**: we can observe the absent cases and structurally cannot observe the
->     present one. That is a limit of our instrument, not an unmeasured oversight. Absence
->     on the non-converged cases is expected, not a bug.
+>   - **Only the NEGATIVE half of the stamping behaviour is measured here; the POSITIVE
+    half is not, and cannot be by this repo's harness.** The expected shape
+    (peer-reported) is: present on a **converged** observe pass; still absent on a CR
+    that never converged, on one whose last converged Observe predates its last
+    generation change, and on one younger than a single resync. This repo's harness
+    installs against an unroutable endpoint, so **no CR here ever converges**: we can
+    observe the absent cases and structurally cannot observe the present one. That
+    is a limit of our instrument, not an unmeasured oversight, and it is why the arm
+    below exists. That the field IS stamped on a converged pass remains upstream's
+    claim (#1003), unmeasured here.
+  - **Measured here (negative arm), 2026-11-29:** the dispatch-only
+    `.github/workflows/observed-generation-arm.yaml` + `hack/probe-observed-generation.sh`
+    (#320), run `46318989206` on `main` at `4f2e0d3`, conclusion success, at
+    oasgen-provider `1.3.0`. Verdict `0 ALL-ABSENT(12)`: `status.observedGeneration`
+    **absent on all six Kinds at two reading instants 300s apart** (six Kinds x two
+    instants), with no stamp and no literal `0` (classified separately; either would
+    have failed the run). The version is proven from the cluster, not the dispatch
+    input: the log carries `OASGEN-VERSION-PROVEN: oasgen-provider-1.3.0` and the
+    controller's startup log reads `"build":"1.3.0-45407236f06520234c44b649f9b3f042ec912130"`,
+    whose commit prefix `45407236f065` is the `1.3.0` tag verified above to contain #1003.
+    Kinds were checked against the cluster's RestDefinitions and matched, so nothing was
+    silently narrowed; `ComputeVolumeAttachment` is excluded (ships `enabled: false`, no
+    CRD). The measured resync is 180s (`"resyncInterval":180000000000` in the startup
+    log), shorter than the 300s window.
+  - **Why this is a measurement and not a coincidence:** the `has("conditions")` control
+    does double duty. It proves the read worked **and** that a status write actually
+    happened (conditions appeared about a second after apply). Had the convergence gate
+    been wrong and the stamp unconditional, it would have ridden along in that same
+    status write. So "conditions present, `observedGeneration` absent" is the
+    discriminating observation, not merely an absence. `has("conditions")` was true on
+    every CR.
+  - **A limit on a claim we did not make (not a hole in the one we did):** we did not
+    count observe passes between t0 and t1, and did not prove one occurred there. At the
+    default log level only startup lines were visible. That matters only for a *different,
+    weaker* proposition, that the gate *keeps* holding over time. The claim made here is
+    that the gate exists, and the discriminating observation is within a **single** pass:
+    the status write that produced `conditions` is the same write an unconditional stamp
+    would have ridden along in. One pass establishes it, so the result is not provisional.
+    (This reasoning is the upstream maintainers'; we accepted it.)
+    The t1 reading 300s later is reported as "still absent", with the resync measured at 180s.
+  - **Two distinct failure modes, not six samples of one (measured here, by a separate
+    read from the `has("conditions")` control):** `Ready` is present on all six Kinds,
+    and the raw conditions from the same run split as follows.
+
+    | Kind | `Ready` | reason |
+    |---|---|---|
+    | `Instance`, `ComputeFlavor`, `ComputeServerGroup`, `ComputeAggregate` | present, `False` | `CreateOutcomeUnknown` |
+    | `ComputeKeypair`, `ComputeQuota` | present, `Unknown` | `ObserveFailed` |
+
+    All six also carry `Synced: False` / `ReconcileError`. The two `Unknown`s are
+    deliberate and carry a reason; they are not an apiserver default for an unwritten
+    condition. Four fail after attempting a create, two fail at Observe itself. So the
+    ALL-ABSENT reading spans two code paths: a gate wrong in only one of them could have
+    been missed by a single-mode sample. Note `has("conditions")` being true does not by
+    itself imply a `Ready` condition exists; the control proved conditions exist, and this
+    separate extraction proves `Ready` is among them.
 - **Verified here (opened the file):** Composition CRs are a different population
 >   from the oasgen-generated CRs this page is about, and they do get the field:
 >   `statusprojection.SetObservedGeneration(mg)` is called at
