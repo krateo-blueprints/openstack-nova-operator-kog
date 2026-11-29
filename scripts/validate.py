@@ -1829,8 +1829,12 @@ def verify_every_script_is_exercised(errors):
             "updated with it rather than left saying 'creates a kind cluster'.)",
     }
     # DELETED 2026-11-28: scripts/get-token.sh. hack/probe-nova-create-window.sh
-    # (covered: the nova-create-window-arm workflow runs its --self-test and its
-    # `run` mode) invokes it as `bash "$ROOT/scripts/get-token.sh" --upstream`, an
+    # (covered: validate.yaml runs its --self-test on every pull request, since
+    # 2026-11-29; this note used to cite nova-create-window-arm.yaml, which is PARKED
+    # -- dispatch-only behind a credential gate nobody has settled, never run since
+    # 2026-11-18 -- so it named a gate that could not be triggered, which converts an
+    # open question into a false "yes". The arm's own `run` mode stays parked and is
+    # NOT covered by anything on a PR) invokes it as `bash "$ROOT/scripts/get-token.sh" --upstream`, an
     # interpreter form this screen CAN see. The entry's stated basis -- "no
     # syntactic detector can see the invocation" -- stopped being true the moment
     # a second caller used the visible form. The screen demanded the deletion.
