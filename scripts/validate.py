@@ -154,7 +154,7 @@ def verify_documented_pin(errors):
     OASGEN_VERSION in .github/workflows/validate.yaml. That was a PROXY for the
     thing worth protecting -- its own next paragraph says the hazard is paths
     *below their floor* -- and the proxy broke the moment the README began
-    documenting the platform's `0.74.0` while validate keeps exercising the
+    documenting the platform's version (then `0.74.0`, now `0.98.0`) while validate keeps exercising the
     floor. Two correct versions serving two different purposes is not drift.
     What would be drift is a documented version below the floor, and that is
     what is checked now.
@@ -361,7 +361,7 @@ def verify_shared_cluster_preflight(errors):
             f"{f}:{first+1}: installs the cluster-scoped, singleton "
             f"oasgen-provider CRD on a cluster this document did not create, and "
             f"never links to `{PREFLIGHT_DOC}{PREFLIGHT_ANCHOR}`. On an "
-            f"installer-managed cluster (installer 0.3.673 pins 0.74.0) this "
+            f"installer-managed cluster (installer 0.3.728 pins 0.98.0, read 2026-11-29) this "
             f"snippet names an older build of an object every other KOG shares; "
             f"a downgrade prunes 39 measured field paths with a green apply. Add "
             f"the preflight box, or create a cluster in this document first.")

@@ -31,12 +31,16 @@ kubectl create namespace krateo-system
 ## 2. Install the Krateo OASGen Provider
 
 ```bash
+# SKIP both commands (only if you reused a cluster instead of the kind one above) when oasgen-provider is already installed at a NEWER version
+# than 0.98.0: it is cluster-scoped and shared, and re-running this would
+# downgrade it for every other Krateo component. Match the installer's pin;
+# never lower it.
 helm upgrade --install oasgen-provider-crds \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
-  --version 0.74.0 -n krateo-system --create-namespace --wait
+  --version 0.98.0 -n krateo-system --create-namespace --wait
 helm upgrade --install oasgen-provider \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
-  --version 0.74.0 -n krateo-system --wait
+  --version 0.98.0 -n krateo-system --wait
 ```
 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
@@ -44,14 +48,16 @@ helm upgrade --install oasgen-provider \
 > reject this chart's security scheme. `apiKey` arrived in **0.19.0**.
 
 > [!NOTE]
-> **`0.74.0` here is the version the Krateo installer shipped when these pages
-> were aligned, and every install page in this repo names the same one. The
-> installer now pins `0.98.0`**; moving these pages to it is a decision and not a typo fix, so they still
-> say `0.74.0`. (The smoke `platform` arm already runs `0.98.0`, read from installer
-> `0.3.728` on 2026-11-29.) This page used to say `0.52.0` —
-> then the declared **floor** (now `0.54.1`) — which was defensible on its own and confusing
-> alongside README and the quickstart, both of which said `0.74.0`. A reader
-> could not tell which number applied to them.
+> **`0.98.0` here is the version the Krateo installer pins (release `0.3.728`,
+> read 2026-11-29), and every install page in this repo names the same one.**
+> The kind cluster above is yours alone, so installing it is safe; **on a cluster
+> you reused instead, if the provider is already at a newer version, skip this
+> step** — it is cluster-scoped and shared, and naming `0.98.0` over a newer one
+> downgrades it for every other Krateo component. The pages said `0.74.0` until
+> 2026-11-29, when the installer had long since moved past it. This page used to
+> say `0.52.0` — then the declared **floor** (now `0.54.1`) — which was
+> defensible on its own and confusing alongside README and the quickstart. A
+> reader could not tell which number applied to them.
 >
 > **The floor is `0.54.1` and declared**, in README and enforced by
 > `verify_provider_floor_declaration`. What changed is that **no page tells a

@@ -18,12 +18,16 @@ dashboard.
 Krateo's KOG provider in the cluster:
 
 ```bash
+# SKIP both commands if oasgen-provider is already installed at a NEWER version
+# than 0.98.0: it is cluster-scoped and shared, and re-running this would
+# downgrade it for every other Krateo component. Match the installer's pin;
+# never lower it.
 helm upgrade --install oasgen-provider-crds \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
-  --version 0.74.0 -n krateo-system --create-namespace --wait
+  --version 0.98.0 -n krateo-system --create-namespace --wait
 helm upgrade --install oasgen-provider \
   oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
-  --version 0.74.0 -n krateo-system --wait
+  --version 0.98.0 -n krateo-system --wait
 ```
 
 > [!IMPORTANT]
@@ -35,10 +39,12 @@ helm upgrade --install oasgen-provider \
 > absent at `0.52.0`, and 0 the other way** (measured 2026-11-18) — so naming
 > an older version can only lower it, and pruning is silent with a green apply.
 >
-> The commands above install `0.74.0`, which is what the Krateo installer at
-> release `0.3.673` pins, so they no longer downgrade a platform cluster. What
-> they *can* still downgrade is a cluster running something **newer than
-> `0.74.0`**, and that case is exactly as silent. This chart needs a provider
+> The commands above install `0.98.0`, the version the Krateo installer (release
+> `0.3.728`, read 2026-11-29) pins, so on a platform cluster they change nothing.
+> **If a newer provider is already running, skip this prerequisite**: the
+> provider is shared by every Krateo component in the cluster, so naming
+> `0.98.0` over a newer one downgrades all of them, silently. Match the
+> installer's pin and never lower it. This chart needs a provider
 > **at or above** `0.54.1`, not one at exactly `0.54.1`, so an existing newer
 > provider is already correct. The one-command preflight, the measured list and
 > the one thing about it that has NOT been measured are in
@@ -54,7 +60,7 @@ helm upgrade --install oasgen-provider \
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
 > oasgen-provider appVersion `0.10.0`, which predates `apiKey` support and will
 > reject this chart's security scheme. **The floor is 0.54.1**, and the
-> commands above install the platform's `0.74.0` (see
+> commands above install the platform's `0.98.0` (see
 > [configuration](./configuration.md)); `apiKey` first worked in 0.19.0, but
 > **0.26.1 is a hard floor** -- below it the `krateo.io/connector-verbose`
 > request dump wrote credential *headers* to pod logs in cleartext, and this

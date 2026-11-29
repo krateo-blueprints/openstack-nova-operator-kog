@@ -94,9 +94,10 @@ FIELD_SINCE = (0, 54, 0)
 #
 # WHY AN ALLOWLIST AND NOT A ZERO. Until 2026-11-18 this gate demanded zero
 # warnings and was only ever reached at a pin where the field does not exist,
-# so it had never once looked at a warning. The moment a second CI arm runs at
-# the platform pin (0.74.0, where the field DOES exist) the gate goes live and
-# finds seven. Six of them are this chart's design showing through, and a gate
+# so it had never once looked at a warning. The moment a second CI arm ran at
+# the platform pin (then 0.74.0; that arm now exists as smoke `platform`, at
+# 0.98.0, and the field DOES exist at both) the gate went live and
+# found seven. Six of them are this chart's design showing through, and a gate
 # that is permanently red over correct behaviour gets deleted within a week --
 # which would lose the one warning that is a real defect along with the six
 # that are not.
