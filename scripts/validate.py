@@ -1889,14 +1889,41 @@ def verify_every_script_is_exercised(errors):
     by-name route off, the lazy prefix) are each caught: seven by the fixture,
     and `on` read as a string by the no-PR-workflow check beside it.
 
-    KNOWN LIMITS, measured or read, not fixed:
+    KNOWN LIMITS, measured or read, not fixed. THREE FAIL SAFE (a false finding,
+    which costs a reader five minutes) AND ONE DOES NOT:
+
       * a job or step gated by `if: github.event_name == 'workflow_dispatch'`
-        inside a PR-time workflow still counts; no workflow here does that.
-      * `workflow_call` and `workflow_run` are not treated as PR-time.
-      * a `pull_request` trigger with a `paths:` filter counts as PR-time
-        although it does not run on every PR (lint.yaml's is `**`, so it does).
+        inside a PR-time workflow still counts; no workflow here does that. This
+        one also OVER-covers, but needs a PR-time workflow to carry a dispatch-only
+        step, which none does (the `if:`s in them are `always()` and
+        `== 'pull_request'`, read 2026-11-29).
+      * `workflow_call` and `workflow_run` are not treated as PR-time. That
+        under-covers, so it fails safe. NO INSTANCE IN THIS REPOSITORY, measured
+        2026-11-29 three ways: no workflow declares either trigger (the one
+        `workflow_runs` hit, prerelease.yaml:164, is a `gh api` jq string, not a
+        trigger); `uses: ./...` returns nothing, so no local reusable call exists;
+        and every reusable call crosses into another repository
+        (krateo-platformops/.github, krateo-blueprints/charts), whose scripts this
+        screen does not enumerate.
       * one level of indirection only, and a variable passed through a helper
-        function is not traced (such a script reads as uncovered, loudly).
+        function is not traced. Such a script reads as UNCOVERED and the screen
+        fails LOUD, deliberately: a false finding costs a reader five minutes,
+        while a false pass left 15 scripts' self-tests unexercised for months
+        (this screen's own history, above). It is built to complain rather than
+        to assume.
+
+    THE ONE THAT DOES NOT FAIL SAFE, AND THE ONE MOST LIKELY TO BITE: a
+    `pull_request` trigger with a `paths:` filter counts as PR-time although it
+    does not run on every PR. That OVER-covers, which is the direction that
+    HIDES holes, and it is one edit away. lint.yaml's filter is `**` today
+    (`pull_request: paths: ["**"]`), so every PR runs it; narrowing it to, say,
+    `docs/**` would leave every script covered only through lint.yaml (for
+    example publish-release-assets.sh, via test-publish-release-assets.sh)
+    reading as covered while no PR touching other paths runs it. The screen
+    would be weakened by an edit to a DIFFERENT FILE, and nobody editing
+    lint.yaml has any reason to suspect that a screen in validate.py depends on
+    that filter being `**`. If lint.yaml's `paths:` ever changes, re-read this
+    screen. Not enforced here: that would be a behaviour change, not a record.
     """
     exempt = {
         "hack/probe-361.sh":
