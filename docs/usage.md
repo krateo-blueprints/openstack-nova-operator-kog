@@ -73,48 +73,50 @@ $ ./scripts/get-token.sh --upstream
 `nova.url` is required — the chart hard-fails on an empty value:
 
 ```console
-$ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.12 \
+$ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.13 \
     -n krateo-system --create-namespace \
     --set nova.url="$NOVA_URL"
 ```
 
 > [!NOTE]
-> **The Marketplace index serves `0.1.12`, and this is the index it was read
-> from.** The install above pins `0.1.12` too. As at the previous reading that
+> **The Marketplace index serves `0.1.13`, and this is the index it was read
+> from.** The install above pins `0.1.13` too. As at the previous readings that
 > agreement is **not** a coincidence of timing — the pin was bumped and the index
 > re-measured in the same session as the release — and the rule that produced
 > this block still holds either way: the reading below is dated evidence about
 > the index, the pin above is a pin, and bumping a number inside a measurement to
 > match a release would turn evidence into a false claim. Whoever next reads the
 > index should replace this block, not edit its numbers. The previous reading
-> here was `0.1.11 created 2026-11-25T20:49:58Z`; it was replaced because it was
-> **re-measured**, not because the release moved.
-> Measured 2026-11-26 at 02:32:48Z from
+> here was `0.1.12 created 2026-11-26T02:31:28Z`; it was replaced because the
+> release moved, and the pins in six documents went stale until a `validate`
+> screen failed on `main` for it.
+> Measured 2026-11-29 at 19:21:15Z from
 > [krateo-blueprints.github.io/charts/blueprints/index.yaml](https://krateo-blueprints.github.io/charts/blueprints/index.yaml)
-> (HTTP 200, 3,248,790 bytes, `apiVersion: v1`, 820 chart names / 3061 versions
-> parsed, 8 entries for this chart):
+> (HTTP 200, 3,268,192 bytes, `apiVersion: v1`, 823 chart names / 3074 versions
+> parsed, 9 entries for this chart):
 >
 > ```
-> version     0.1.12  created 2026-11-26T02:31:28.518707853Z
-> appVersion  0.1.12
-> digest      5dfb9e9685e3fa042c023663371acf056fbd9252da3e7931ad75888712324afa
+> version     0.1.13  created 2026-11-29T19:05:42.263214439Z
+> appVersion  0.1.13
+> digest      fe1ce85002ec2364b391de09fa4a2f1d8bae863111e4c78cf22079202b327d3a
 > sources     https://github.com/krateo-blueprints/openstack-nova-provider-kog
 > icon        https://raw.githubusercontent.com/krateo-platformops/.github/main/brand/logo.svg
 > ```
 >
 > **The index again listed the chart before its own release run finished**, which
-> is now two readings rather than one: the run started at 02:30:56Z, the entry's
-> `created` stamp is 02:31:28Z — **32 seconds** — and the run itself did not
-> report success until 02:32:05Z. Two readings is a pattern worth expecting, not
+> is now three readings rather than two: run 46298817169 started at 19:04:42Z,
+> the entry's `created` stamp is 19:05:42Z — **60 seconds** — and the run did not
+> report success until 19:06:26Z (its `publish-index` job, which writes the
+> entry, finished at 19:06:19Z). Three readings is a pattern worth expecting, not
 > a guarantee; nothing here says what the index serves tomorrow.
 >
 > **The index `digest` is not the digest `helm pull` prints.** The index records
-> the chart archive's sha256 (`5dfb9e96…`); `helm pull` reports the OCI
-> **manifest** digest (`sha256:9176c9ad…`). Different objects, both correct — and
-> this release is the one where that mattered, because two sessions compared
+> the chart archive's sha256 (`fe1ce850…`); `helm pull` reports the OCI
+> **manifest** digest (`sha256:bfc73064…`). Different objects, both correct — and
+> this is the distinction that mattered at `0.1.12`, when two sessions compared
 > digests independently and had to agree on which number meant what.
 >
-> `0.1.12` is both the first entry in file order and the newest by `created`, so
+> `0.1.13` is both the first entry in file order and the newest by `created`, so
 > the two possible readings of "newest" agree here and the distinction costs
 > nothing — it has agreed at every reading so far, which is not a guarantee that
 > it will. The `icon` was re-fetched rather than copied across: 200, 5219 bytes,
