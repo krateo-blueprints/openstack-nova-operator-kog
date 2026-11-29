@@ -303,13 +303,30 @@ Substitute the value you read back:
     status write. So "conditions present, `observedGeneration` absent" is the
     discriminating observation, not merely an absence. `has("conditions")` was true on
     every CR.
-  - **Gap, not a footnote: an observe pass between t0 and t1 was NOT proven.** At the
-    default log level only startup lines were visible; at least one pass had occurred
-    before t0 (that is what the conditions show), but a pass inside the 300s window is
-    inferred from the 180s resync, not observed.
-  - **Open thread, not a finding:** `ComputeKeypair` and `ComputeQuota` read
-    `Ready=Unknown` where the other four read `False`. Neither is `True`, so both are
-    legitimately never-converged, but **why those two differ has not been investigated.**
+  - **A limit on a claim we did not make (not a hole in the one we did):** we did not
+    count observe passes between t0 and t1, and did not prove one occurred there. At the
+    default log level only startup lines were visible. That matters only for a *different,
+    weaker* proposition, that the gate *keeps* holding over time. The claim made here is
+    that the gate exists, and the discriminating observation is within a **single** pass:
+    the status write that produced `conditions` is the same write an unconditional stamp
+    would have ridden along in. One pass establishes it, so the result is not provisional.
+    The t1 reading 300s later is reported as "still absent", with the resync measured at 180s.
+  - **Two distinct failure modes, not six samples of one (measured here, by a separate
+    read from the `has("conditions")` control):** `Ready` is present on all six Kinds,
+    and the raw conditions from the same run split as follows.
+
+    | Kind | `Ready` | reason |
+    |---|---|---|
+    | `Instance`, `ComputeFlavor`, `ComputeServerGroup`, `ComputeAggregate` | present, `False` | `CreateOutcomeUnknown` |
+    | `ComputeKeypair`, `ComputeQuota` | present, `Unknown` | `ObserveFailed` |
+
+    All six also carry `Synced: False` / `ReconcileError`. The two `Unknown`s are
+    deliberate and carry a reason; they are not an apiserver default for an unwritten
+    condition. Four fail after attempting a create, two fail at Observe itself. So the
+    ALL-ABSENT reading spans two code paths: a gate wrong in only one of them could have
+    been missed by a single-mode sample. Note `has("conditions")` being true does not by
+    itself imply a `Ready` condition exists; the control proved conditions exist, and this
+    separate extraction proves `Ready` is among them.
 - **Verified here (opened the file):** Composition CRs are a different population
 >   from the oasgen-generated CRs this page is about, and they do get the field:
 >   `statusprojection.SetObservedGeneration(mg)` is called at
