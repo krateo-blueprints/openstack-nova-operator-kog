@@ -56,7 +56,7 @@ for (old, new, _path), v in acks.items():
     print(old, new, v["patch_sha256"])
 ') || { echo "could not read the ACKs out of $GATE. VOID."; exit 3; }
 [ -n "$ACKS_TXT" ] || { echo "no ACKs read out of $GATE. VOID."; exit 3; }
-echo "calibrating against the subject's own acks:"; echo "$ACKS_TXT" | sed 's/^/  /'
+echo "calibrating against the subject's own acks:"; printf '  %s\n' "${ACKS_TXT//$'\n'/$'\n'  }"
 echo
 
 check() { # name expected_rc expected_substring actual_rc file [expected-to-mismatch]
