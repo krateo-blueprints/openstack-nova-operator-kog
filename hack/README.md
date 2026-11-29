@@ -83,6 +83,7 @@ without failing. Keep the commands here in the same form CI invokes them.
     python3 scripts/mdfence.py
     bash hack/plant-bearer-control.sh --self-test
     python3 hack/find-broad-secret-grants.py --self-test
+    python3 hack/crd-shape-diff.py --self-test
     bash hack/apikey-arm-lib.sh --self-test
     python3 hack/check-doc-rendering.py --self-test
     python3 hack/validate-shared-preflight.py --self-test
@@ -454,3 +455,24 @@ broken — the same question the vacuous-arm section above keeps arriving at.
 `tmp: unbound variable` under `set -u`, leaving its temp directory behind. A
 self-test that prints success and then crashes is precisely what this directory
 exists to catch, so the fix carries the reason inline.
+
+## The CRD fingerprint is diffed against main on every PR
+
+`smoke` runs `hack/crd-shape-diff.py ci` in each matrix leg (a step, not a new
+job, so the required contexts stay `validate` and `smoke`). It compares the
+leg's fingerprint with `crd-shape-<ver>` from main's smoke run **for the commit
+the PR's merge ref was built on**, same arm, and fails any difference. A new or
+changed schema `default` is reported first as UNRECOVERABLE: the API server
+materialises it onto existing objects and reverting the CRD does not undo it.
+
+- **Baseline unobtainable is a failure, never a pass** (main's run unfinished,
+  failed, expired after 90 days, artifact missing, empty or truncated). Re-run
+  once main's smoke is green, or dispatch smoke on main for a fresh baseline.
+- **An intended change** needs an entry in `ACKS` in `hack/crd-shape-diff.py`,
+  pinned to the SHA-256 of the canonical diff (the refusal prints the exact
+  entry to paste). A diff containing a `default` change also needs a written
+  `default_class`. Edit the diff by one line and the ack stops applying.
+- Push and dispatch runs print `NOT COMPARED`: on main the fingerprint is the
+  next baseline, and comparing it with itself would assert nothing.
+- Offline: `python3 hack/crd-shape-diff.py compare BASE.txt HEAD.txt --arm floor
+  --base-version X --head-version Y`, on any two downloaded artifacts.

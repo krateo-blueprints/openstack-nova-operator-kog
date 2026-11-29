@@ -75,6 +75,12 @@ jobs:
           - arm: platform
             oasgen: "0.98.0"      # installer 0.3.728 chart/files/component-pins.yaml (oasgen-provider and -crds both 0.98.0), read at the tag 2026-11-29
     name: smoke (${{ matrix.arm }} / oasgen ${{ matrix.oasgen }})
+    # actions: read is what lets the fingerprint comparison below list main's
+    # runs and download its artifact. Nothing here writes, so nothing else is
+    # granted.
+    permissions:
+      contents: read
+      actions: read
     env:
       OASGEN_VERSION: ${{ matrix.oasgen }}
     steps:
@@ -370,6 +376,30 @@ jobs:
           name: crd-shape-${{ matrix.oasgen }}
           path: /tmp/crd-shape.txt
           if-no-files-found: error
+
+      # THE DIFF THE COMMENT ABOVE PROMISED. Compares this leg's fingerprint with
+      # the one main's smoke run published for the SAME ARM at the exact commit
+      # this PR's merge ref was built on, and FAILS an unexplained change -- a new
+      # or changed schema `default` first, because the API server materialises a
+      # default onto existing objects and reverting the CRD does not undo it.
+      #
+      # AFTER the upload on purpose: a refusal still leaves this run's
+      # fingerprint downloadable, which is what you read to write the ACK.
+      #
+      # An unobtainable baseline (main's run unfinished, failed, or past the
+      # 90-day retention) FAILS this step. It never reads as "no change".
+      # Accepting an intended change is an ACK in hack/crd-shape-diff.py, pinned
+      # to the diff's SHA-256; see that file's header. Push events are reported
+      # as NOT COMPARED, not as a match: on main this file is the next baseline.
+      - name: Compare the fingerprint with main's (refuse a changed schema, defaults first)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 hack/crd-shape-diff.py ci \
+            --arm "${{ matrix.arm }}" \
+            --head-version "${{ matrix.oasgen }}" \
+            --head /tmp/crd-shape.txt
 
       # The authoritative GVK comes off the object, never from a derivation.
       # Printing it was not enough: scripts/validate.py was still PORTING
