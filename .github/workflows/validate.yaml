@@ -157,7 +157,7 @@ jobs:
       # shimmed to log and fail (controls: the shim records a call, and the sandbox blocks a real request): exit 0 and
       # ZERO shim calls for all nine, about 1.2 s together. The cloud and cluster paths of the arms that own them are
       # untouched. THIS STEP IS THE FIRST UBUNTU EXECUTION OF ALL NINE; a difference from the laptop is a finding.
-      - name: offline self-tests of the apiKey, probe and upstream-watch scripts (nine scripts)
+      - name: offline self-tests of the apiKey, probe and upstream-watch scripts (ten scripts)
         run: |
           set -euo pipefail
           bash hack/apikey-arm-lib.sh --self-test
@@ -165,6 +165,7 @@ jobs:
           python3 hack/measure-apikey-grant.py --self-test
           bash hack/plant-bearer-control.sh --self-test
           bash hack/probe-extension-passthrough.sh --self-test
+          bash hack/probe-observed-generation.sh --self-test
           bash hack/probe-lease-readiness.sh --self-test
           bash hack/probe-volume-attachment-mapping.sh --self-test
           python3 hack/resolve-upstream-oasgen.py --self-test
