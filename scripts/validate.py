@@ -4665,7 +4665,19 @@ def verify_release_dry_run_gates_every_mutation(errors):
         `= "never"` leaves the prefix and kills the gate, and PASSES; so does a
         second, bare `gh release upload` placed after the gated block in the
         same step.
-      * prerelease.yaml, which also publishes, and is not read at all.
+      * prerelease.yaml, which also publishes. THIS SCREEN DOES NOT READ IT; it
+        is not unscreened. hack/validate-prerelease-channel.py runs on every PR
+        (validate.yaml, pull_request) and asserts the channel's publish gate with
+        85 workflow mutations and 5 loosened patterns that must all be caught
+        (I ran it: all caught). Per its own output and the maintainers' account
+        it covers `dry_run` passed as auto/empty/omitted/inverted/bare boolean,
+        exactly one release-oci call pinned by a 40-hex SHA, and no second push
+        path. I confirmed the run result, not each mutation.
+
+    THE PUBLISH PROPERTY IS ASSERTED FOUR WAYS and this screen is the weakest:
+    (1) this form check; (2) the channel's mutation suite above; (3) release-oci
+    3.1.0's own `mode` job, reported to refuse an empty or unknown `dry_run`
+    before anything builds (not re-read here); (4) the two dry runs below.
 
     So this is a cheap FORM check run on every PR, and it catches the case it was
     written for (the whole gate deleted: measured, it fails). The property
