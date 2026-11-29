@@ -449,11 +449,20 @@ What it does:
   is refused.
 - **Validate first:** the commit must have a successful `validate.yaml` run. That workflow, not `lint.yaml`, because
   `lint.yaml` runs on pull requests only and a merged commit on `main` would never have a run to find.
-- **Stamps:** `CHART_VERSION` and `SOURCE_REF` in `chart/Chart.yaml` (version and appVersion) and
+- **One resolution of the ref.** The `derive` job checks out the `ref` input (a commit, branch or tag) and resolves it
+  once, to a full 40-hex SHA. That SHA names the version (`g<sha7>`), is passed to the shared `release-oci` as its
+  `ref` input, and is what the `stage` job checks out. `release-oci` accepts only a full SHA there, so it never
+  re-resolves a moving name, and `stage` refuses to attach anything unless `release-oci`'s `resolved_sha` output equals
+  that SHA: the bytes pushed and the label on the artifact are one commit or nothing is attached.
+- **Pushes:** through the shared `release-oci` (3.1.0), called with `index_channel: none`, `ref`, an explicit
+  `chart_version`, `oci_repo: oci://ghcr.io/krateo-blueprints/charts` (its default is another org) and `chart_root:
+  chart`, to `oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog` only. That is the repository's one
+  push path, and it brings the image gate, the stamp check on the package and the registry read-back. `dry_run` is
+  passed as the literal `true` or `false`, **never `auto`**: `auto` publishes only on a push of a tag, and this channel
+  is dispatch-only, so `auto` would rehearse every real pre-release and publish nothing, with a green run.
+- **Stamps (the artifact's CompositionDefinition):** `CHART_VERSION` and `SOURCE_REF` in a copy of
   `chart/compositiondefinition.yaml`, exactly as `release.yaml`'s `assets` job stamps, followed by an assertion that no
-  placeholder survived. The CompositionDefinition already lives inside the chart, so it ships in the package.
-- **Pushes:** to `oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog` only, through the shared
-  chart-push action.
+  placeholder survived. The package itself is stamped and checked by `release-oci`.
 - **Run artifact `prerelease-<version>`:** `PRERELEASE.txt` naming the commit and the run, the stamped
   `compositiondefinition-<chart name>.yaml`, and `examples/composition.yaml` with its
   `composition.krateo.io/<APIVERSION>` placeholder filled in as `composition.krateo.io/v<version, dots as
@@ -467,8 +476,9 @@ What it does:
   such file or directory`, which reads as a broken runner. The "Require the channel scripts" step now refuses such a ref
   with a message. The fix is to update the branch onto main, or to choose a ref that contains the channel.
 
-A **dry run** skips the GHCR push and nothing else: derive, the ref and gate checks, login, stamping, packaging, staging
-and the attach all run. Its artifact is named `dryrun-<version>` (not `prerelease-<version>`), and its
+A **dry run** (`release-oci` in `dry-run` mode) skips the GHCR push and nothing else: derive, the ref and gate checks,
+`release-oci`'s own image gate, preflight and packaging, staging and the attach all run. Its summary line reads
+`mode: dry-run (reason: input=true, event=workflow_dispatch) commit: <sha>`. Its artifact is named `dryrun-<version>` (not `prerelease-<version>`), and its
 `PRERELEASE.txt` line 1 is `DRY RUN <version>. NOT PUBLISHED, NOT A RELEASE, NOT IN THE MARKETPLACE.` with a
 `chart: NOT PUSHED (dry run), nothing to install` line, so a consumer that matches the pre-release form exactly rejects
 it instead of installing a version that was never pushed. The gate's log line says which branch it took:
@@ -477,7 +487,8 @@ required: not a main commit)` for a `-dev` one.
 
 What it cannot do:
 
-- **No index:** it calls no reusable workflow and holds no `CHARTS_PUBLISH_TOKEN`. The index content gate also
+- **No index:** its one reusable-workflow call is `release-oci` with `index_channel: none`, which skips the collect
+  and publish-index jobs and passes no secret, and it holds no `CHARTS_PUBLISH_TOKEN`. The index content gate also
   refuses any version that is not plain `X.Y.Z` (PUBLISHING.md rule 13).
 - **No release, no tag:** its permissions are exactly `contents: read` and `packages: write`, and its checkout keeps
   no credential.
@@ -486,12 +497,12 @@ What it cannot do:
 - **Never released:** a tag publishes through the shared `release-oci`, whose release-preflight refuses a version that
   is not plain `X.Y.Z` (`hack/validate-shared-preflight.py` measures that at our pin).
 
-`hack/validate-prerelease-channel.py` checks all of this in `validate.yaml`, and proves each workflow check fires on a
+`hack/validate-prerelease-channel.py` checks all of this in `validate.yaml`, narrowing "no reusable workflow" to
+"exactly one, `release-oci` pinned by a commit, with `index_channel: none`", and proves each workflow check fires on a
 mutated copy of `prerelease.yaml`.
 
-The shared repository-standard check may print an advisory R5 warning for this workflow: it calls the chart-push
-action beside release-oci. That warning is meant for a second release push. Here the push is a pre-release that
-release-oci cannot make, and PUBLISHING.md rule 14 requires the chart-push action for every chart push.
+This workflow no longer calls the chart-push action itself, so the repository-standard R5 advisory about a push
+beside `release-oci` no longer applies to it.
 
 ## PR-time checks
 

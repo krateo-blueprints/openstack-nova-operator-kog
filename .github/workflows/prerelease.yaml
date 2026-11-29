@@ -4,18 +4,36 @@
 # exists. Adapted from krateo-blueprints/openstack-cinder-provider-kog .github/workflows/prerelease.yaml, itself
 # adapted from krateo-blueprints/rook-ceph-blueprint at 2f4ce94.
 #
+# THE PUSH IS THE SHARED release-oci's, CALLED WITH `index_channel: none` AND `ref: <the commit's full SHA>`. That is
+# the organisation's sanctioned shape for a dispatch-only pre-release channel (release-oci 3.1.0, header, "Pre-release
+# channels"), and it is the repository's ONE push path: this file no longer calls the chart-push action itself
+# (repository standard R5 (e)). release-oci gives the channel its image gate, its stamp check on the package and the
+# registry read-back for free.
+#
 # Every X.Y.Z tag reaches the Marketplace; a pre-release must not, and here it cannot:
 #
 #   * The Marketplace lists what the krateo-blueprints/charts index lists. Its only writer is that repository's
-#     publish-chart.yaml, which release-oci.yaml reaches through the shared release-oci and CHARTS_PUBLISH_TOKEN. The
-#     index content gate also refuses any version that is not plain X.Y.Z (PUBLISHING.md rule 13). Nothing reads GHCR,
-#     releases or run artifacts into an index.
-#   * This workflow calls no reusable workflow, references no secret but GITHUB_TOKEN (which can write this
-#     repository's packages and nothing in krateo-blueprints/charts), and holds `contents: read`, so it cannot create a
-#     tag or a GitHub release either. Its checkout keeps no credential.
+#     publish-chart.yaml, and release-oci reaches it only when `index_channel != 'none'` (and not on a dry run). This
+#     file passes `index_channel: none`, so the collect and publish-index jobs are skipped; the index content gate
+#     also refuses any version that is not plain X.Y.Z (PUBLISHING.md rule 13). release-oci's own `permissions` are
+#     `contents: read` and `packages: write`, capped by the caller's, and it runs no `gh release`, `git push` or
+#     `git tag` command.
+#   * This workflow makes exactly ONE reusable-workflow call, to release-oci pinned by commit, passes it no secret,
+#     references no secret but GITHUB_TOKEN (which can write this repository's packages and nothing in
+#     krateo-blueprints/charts), and holds `contents: read`, so it cannot create a tag or a GitHub release either. Its
+#     checkouts keep no credential.
 #   * The version is a semver pre-release (hack/release-version.sh): helm resolves an OCI chart with no --version to
 #     the newest version that is NOT a pre-release, so it is installed only by its exact version (or --devel), and
 #     core-provider serves it at its own apiVersion (v0-1-0-main-gabc1234), never at a release's.
+#
+# ONE RESOLUTION OF THE REF, AND ONE ONLY. The `derive` job checks out the ref it was given and resolves it ONCE, to
+# a full 40-hex SHA. That same SHA names the version (`g<sha7>`), is passed to release-oci as `ref` (which accepts
+# nothing but a full SHA, so it never re-resolves a moving name), and is what the `stage` job checks out. After the
+# push, `stage` refuses to attach anything unless release-oci's `resolved_sha` output EQUALS that SHA: the bytes
+# pushed and the label on the artifact are the same commit, or nothing is attached.
+#
+# `dry_run` IS PASSED AS THE LITERAL "true" OR "false", NEVER `auto`. release-oci's `auto` publishes only on a push of a
+# tag, and this channel is dispatch-only, so `auto` would rehearse every real pre-release and publish nothing, green.
 #
 # THE REF MUST CONTAIN THE CHANNEL ITSELF. This workflow checks out the ref it publishes and runs hack/release-version.sh
 # FROM THAT CHECKOUT, so the tooling that stamps a commit is the tooling that commit shipped with. A ref that predates
@@ -32,7 +50,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit, branch or tag to publish. A commit on main gets -main.g<sha>; anything else -dev.g<sha>."
+        description: "Commit, branch or tag to publish. A commit on main gets -main.g<sha>; anything else -dev.g<sha>. Resolved once, to a full SHA."
         required: true
         default: main
       base:
@@ -46,7 +64,8 @@ on:
         default: true
 
 # Exactly these two. `contents: read` is what makes a tag or a GitHub release impossible from here; `packages: write`
-# is GHCR. The gate refuses any other set, and any job-level override.
+# is GHCR. The gate refuses any other set, and any job-level override. (derive and stage never write a package; the set
+# is the one the single-job version always had, and a called workflow's permissions are capped at the caller's.)
 permissions:
   contents: read
   packages: write
@@ -56,8 +75,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  derive:
     runs-on: ubuntu-latest
+    outputs:
+      sha40: ${{ steps.derive.outputs.sha40 }}
+      version: ${{ steps.derive.outputs.version }}
+      served: ${{ steps.derive.outputs.served }}
+      artifact: ${{ steps.derive.outputs.artifact }}
     steps:
       # Full history and tags: the version is derived from the release tags and origin/main. The scripts run from the
       # commit being published, so the commit packages itself with its own logic.
@@ -77,23 +101,35 @@ jobs:
           fi
 
       - name: Derive the pre-release version
+        id: derive
         env:
           BASE: ${{ github.event.inputs.base }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          # THE ONE RESOLUTION OF THE REF. Everything below, and release-oci's `ref`, uses this value.
           sha=$(git rev-parse HEAD)
           version=$(bash hack/release-version.sh derive "$sha" "$BASE")
           bash hack/release-version.sh check prerelease "$version"
+          # The label and the commit must name each other: the version's g<sha7> is this very SHA.
+          case "${version}" in
+            *".g${sha:0:7}") ;;
+            *) echo "::error::version ${version} does not end in .g${sha:0:7}: the label and the commit disagree"; exit 1 ;;
+          esac
           {
             echo "SHA=${sha}"
             echo "VERSION=${version}"
             echo "SERVED=composition.krateo.io/v${version//./-}"
-            echo "OCI_REPO=oci://ghcr.io/krateo-blueprints/charts"
             echo "DRY_RUN=${DRY_RUN}"
-            # A dry run's artifact has a DIFFERENT NAME, so a consumer that downloads `prerelease-<version>` does not find it.
-            if [ "${DRY_RUN}" = "true" ]; then echo "ARTIFACT=dryrun-${version}"; else echo "ARTIFACT=prerelease-${version}"; fi
           } >> "$GITHUB_ENV"
+          # A dry run's artifact has a DIFFERENT NAME, so a consumer that downloads `prerelease-<version>` does not find it.
+          if [ "${DRY_RUN}" = "true" ]; then artifact="dryrun-${version}"; else artifact="prerelease-${version}"; fi
+          {
+            echo "sha40=${sha}"
+            echo "version=${version}"
+            echo "served=composition.krateo.io/v${version//./-}"
+            echo "artifact=${artifact}"
+          } >> "$GITHUB_OUTPUT"
           echo "pre-release ${version} of ${sha} (dry_run=${DRY_RUN})"
 
       # The same refusal as a release (PUBLISHING.md rule 10): a commit no gate ran against is not worth a live test.
@@ -133,30 +169,62 @@ jobs:
             fi
           done
 
-      - name: Install Helm
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+  # THE ONLY PUSH IN THIS REPOSITORY. A job-level `uses:` cannot share a job with `steps:`, which is why the channel is
+  # three jobs. THE `with:` INPUTS, and why each is exactly this:
+  #   ref            the commit derive resolved, as a full SHA. release-oci refuses anything else, and refuses it on a
+  #                  tag push and under any index_channel but none; this is a dispatch with `none`, so it is accepted.
+  #   chart_version  EXPLICIT: on a dispatch the ref is a branch, and release-preflight refuses a branch as a version.
+  #   index_channel  none: sets allow-prerelease, skips the index, and is the only channel `ref` is allowed with.
+  #   oci_repo       overridden: release-oci's default is krateo-platformops and would publish to the wrong org.
+  #   chart_root     the one directory holding a Chart.yaml, as release.yaml passes it.
+  #   dry_run        the literal "true" or "false" from our own boolean, never `auto` (see the header).
+  publish:
+    needs: derive
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0
+    with:
+      ref: ${{ needs.derive.outputs.sha40 }}
+      chart_version: ${{ needs.derive.outputs.version }}
+      index_channel: none
+      oci_repo: oci://ghcr.io/krateo-blueprints/charts
+      chart_root: chart
+      dry_run: ${{ inputs.dry_run && 'true' || 'false' }}
 
-      - name: Log in to GHCR
-        env:
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+  stage:
+    needs: [derive, publish]
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ needs.derive.outputs.sha40 }}
+      VERSION: ${{ needs.derive.outputs.version }}
+      SERVED: ${{ needs.derive.outputs.served }}
+      ARTIFACT: ${{ needs.derive.outputs.artifact }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      OCI_REPO: oci://ghcr.io/krateo-blueprints/charts
+      RESOLVED_SHA: ${{ needs.publish.outputs.resolved_sha }}
+    steps:
+      # The bytes and the label must be the same commit before anything is attached that claims a provenance.
+      - name: The commit release-oci packaged is the commit the version names
         run: |
-          printf '%s' "${REGISTRY_PASSWORD}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          set -euo pipefail
+          if [ -z "${RESOLVED_SHA}" ] || [ "${RESOLVED_SHA}" != "${SHA}" ]; then
+            echo "::error::release-oci packaged '${RESOLVED_SHA}' but the version ${VERSION} was derived from '${SHA}'. Refusing to attach an artifact whose label does not match its bytes."
+            exit 1
+          fi
+          echo "release-oci resolved ${RESOLVED_SHA}, the commit ${VERSION} was derived from"
 
-      # The organisation's one chart push (krateo-blueprints/charts PUBLISHING.md rule 14), in locate mode: it outputs
-      # the path of its push.sh, which the next step runs. push.sh retries GHCR's tag read-after-write race (and only
-      # that) by pushing the same archive again once the registry serves the digest, and fails if the tag would land
-      # on another digest.
-      - name: Locate the shared chart push
-        id: chart-push
-        uses: krateo-platformops/.github/.github/actions/chart-push@4c6aebb6b1ec685ab77d7511ab32277ba0c3baf6 # 1.0.2
+      # Exactly the commit that was pushed, by SHA, never by name.
+      - name: Checkout the commit that was pushed
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.derive.outputs.sha40 }}
+          persist-credentials: false
 
-      # The chart and its CompositionDefinition stamped at the pre-release version, then pushed. The CompositionDefinition
-      # already lives INSIDE the chart (chart/compositiondefinition.yaml), so stamping it there is what ships it in the
-      # archive. THE STAMP IS release.yaml's, not a second convention: CHART_VERSION and SOURCE_REF both, every site in
-      # the two files, and then an assertion that no placeholder survived (sed succeeds whether or not it matched, and
-      # helm's own semver check never reads the CompositionDefinition). The version shape is checked again here, before
-      # anything is stamped.
-      - name: Package the chart
+      # THE STAMP IS release.yaml's, not a second convention: CHART_VERSION and SOURCE_REF both, then an assertion that
+      # no placeholder survived (sed succeeds whether or not it matched). It writes the staged copy and never edits the
+      # source in place. THE ARTIFACT NAME DIVERGES FROM THE RELEASE PATH ON PURPOSE. release.yaml's assets job names a
+      # single CompositionDefinition the bare `compositiondefinition.yaml`; this artifact must be
+      # `compositiondefinition-<chart name>.yaml`, because the live-test harness globs the artifact for that form and
+      # stops with "no CD" on the bare one. Two consumers, two conventions: do not unify them.
+      - name: Stamp the CompositionDefinition
         run: |
           set -euo pipefail
           bash hack/release-version.sh check prerelease "${VERSION}"
@@ -164,49 +232,18 @@ jobs:
           # and the CompositionDefinition's url). A copy of it in this workflow would survive a rename silently.
           name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)
           [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }
-          mkdir -p pkg dist
-          sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml
-          if grep -q CHART_VERSION chart/Chart.yaml chart/compositiondefinition.yaml; then
-            echo "::error::CHART_VERSION survived stamping chart/Chart.yaml and chart/compositiondefinition.yaml"; exit 1
+          mkdir -p dist
+          sed "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/compositiondefinition.yaml > "dist/compositiondefinition-${name}.yaml"
+          if grep -q CHART_VERSION "dist/compositiondefinition-${name}.yaml"; then
+            echo "::error::CHART_VERSION survived stamping the CompositionDefinition"; exit 1
           fi
-          if grep -q SOURCE_REF chart/Chart.yaml chart/compositiondefinition.yaml; then
-            echo "::error::SOURCE_REF survived stamping chart/Chart.yaml and chart/compositiondefinition.yaml"; exit 1
+          if grep -q SOURCE_REF "dist/compositiondefinition-${name}.yaml"; then
+            echo "::error::SOURCE_REF survived stamping the CompositionDefinition"; exit 1
           fi
-          grep -qxF "version: ${VERSION}" chart/Chart.yaml && grep -qxF "appVersion: ${VERSION}" chart/Chart.yaml \
-            || { echo "::error::chart/Chart.yaml was not stamped with ${VERSION} (version and appVersion)"; exit 1; }
-          grep -qxF "    url: oci://ghcr.io/krateo-blueprints/charts/${name}" chart/compositiondefinition.yaml \
-            && grep -qxF "    version: ${VERSION}" chart/compositiondefinition.yaml \
-            || { echo "::error::chart/compositiondefinition.yaml does not install ${name} at ${VERSION}"; exit 1; }
-          helm package chart --version "${VERSION}" --destination pkg
-          tar -tzf "pkg/${name}-${VERSION}.tgz" > pkg/members.txt
-          grep -qx "${name}/compositiondefinition.yaml" pkg/members.txt \
-            || { echo "::error::the package does not carry its CompositionDefinition"; exit 1; }
-          # THE ARTIFACT NAME DIVERGES FROM THE RELEASE PATH ON PURPOSE. release.yaml's assets job names a single
-          # CompositionDefinition the bare `compositiondefinition.yaml`; this artifact must be
-          # `compositiondefinition-<chart name>.yaml`, because the live-test harness globs the artifact for that
-          # form and stops with "no CD" on the bare one. Two consumers, two conventions: do not unify them. The
-          # source is chart/compositiondefinition.yaml, already inside the chart, so it is copied OUT and never
-          # copied in or removed (removing it would delete the real file).
-          cp chart/compositiondefinition.yaml "dist/compositiondefinition-${name}.yaml"
-          echo "packaged pkg/${name}-${VERSION}.tgz"
-
-      # THE ONLY STEP A DRY RUN SKIPS. Everything above it (derive, the ref and gate checks, login, locate, stamp, package)
-      # and everything below it (staging, attaching) runs either way, so a green dry run exercises the whole path but the
-      # registry write.
-      - name: Push the chart
-        if: ${{ !inputs.dry_run }}
-        env:
-          CHART_PUSH: ${{ steps.chart-push.outputs.path }}
-          # push.sh reads the manifest back with these, after the login above.
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          bash hack/release-version.sh check prerelease "${VERSION}"
-          name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)
-          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }
-          bash "${CHART_PUSH}" "pkg/${name}-${VERSION}.tgz" "${OCI_REPO}"
-          echo "pushed ${OCI_REPO}/${name}:${VERSION}"
+          if ! grep -qxF "    url: oci://ghcr.io/krateo-blueprints/charts/${name}" "dist/compositiondefinition-${name}.yaml" \
+            || ! grep -qxF "    version: ${VERSION}" "dist/compositiondefinition-${name}.yaml"; then
+            echo "::error::the CompositionDefinition does not install ${name} at ${VERSION}"; exit 1
+          fi
 
       # The example, the Composition served at this pre-release's apiVersion, beside the stamped CompositionDefinition.
       # The example ships `composition.krateo.io/<APIVERSION>` as a placeholder (its header explains why: the served
@@ -250,6 +287,7 @@ jobs:
           } > dist/PRERELEASE.txt
           ls -1 dist dist/examples
 
+      # OUR consumer artifact. release-oci attaches its own `release-oci-charts`; this one is additional, not replaced.
       - name: Attach them to this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
