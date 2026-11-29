@@ -437,7 +437,7 @@ def main(argv):
                 f"chart did not reconcile.\n\n"
                 f"- run: {run_url}\n"
                 f"- this is a statement about **upstream**, not about any pull request here.\n"
-                f"- our declared floor (`0.52.0`) and the platform pin (`0.74.0`) are tested "
+                f"- our declared floor (`0.52.0`) and the platform pin (`0.98.0`) are tested "
                 f"separately by `smoke.yaml` and are unaffected.\n\n"
                 f"The run log carries the RestDefinition conditions and any "
                 f"`schemaWarnings`, which usually say whether this is an upstream "
