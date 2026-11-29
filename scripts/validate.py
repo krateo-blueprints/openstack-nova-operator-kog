@@ -1031,7 +1031,7 @@ def verify_local_gate_list_matches_ci(errors):
 # The status contexts branch protection requires on `main`. A LITERAL, read
 # with:
 #
-#     gh api repos/krateo-blueprints/openstack-nova-operator-kog/branches/main/protection \
+#     gh api repos/krateo-blueprints/openstack-nova-provider-kog/branches/main/protection \
 #       --jq .required_status_checks.contexts        -> ["validate", "smoke"]
 #
 # measured 2026-11-18. Not read live: this screen must run on a PR with no
@@ -2554,7 +2554,7 @@ def verify_chart_icon_is_org_controlled(errors):
         ("https://raw.githubusercontent.com/krateo-platformops/.github/main/"
          "brand/logo.svg", False),
         ("https://raw.githubusercontent.com/krateo-blueprints/"
-         "openstack-nova-operator-kog/main/docs/images/icon.svg", False),
+         "openstack-nova-provider-kog/main/docs/images/icon.svg", False),
     )
     for url, want_complaint in cases:
         got = judge(url)
@@ -2581,7 +2581,7 @@ def verify_chart_icon_is_org_controlled(errors):
     # A self-hosted icon must point at a file that is actually committed.
     url = m.group(1)
     own = ("https://raw.githubusercontent.com/krateo-blueprints/"
-           "openstack-nova-operator-kog/main/")
+           "openstack-nova-provider-kog/main/")
     if url.startswith(own):
         rel = url[len(own):]
         if rel and not os.path.exists(rel):

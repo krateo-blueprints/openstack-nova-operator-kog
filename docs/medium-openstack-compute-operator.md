@@ -239,10 +239,10 @@ production answer), and the OpenAPI surface here is a deliberate `/servers`
 subset, not all of Nova. But the shape is right, and it works end to end
 against a cloud we built the same way.
 
-*Operator repo: [github.com/krateo-blueprints/openstack-nova-operator-kog](https://github.com/krateo-blueprints/openstack-nova-operator-kog)
-— start with [`docs/quickstart.md`](https://github.com/krateo-blueprints/openstack-nova-operator-kog/blob/main/docs/quickstart.md)
+*Operator repo: [github.com/krateo-blueprints/openstack-nova-provider-kog](https://github.com/krateo-blueprints/openstack-nova-provider-kog)
+— start with [`docs/quickstart.md`](https://github.com/krateo-blueprints/openstack-nova-provider-kog/blob/main/docs/quickstart.md)
 (install → `kubectl apply` an `Instance` → see it in Horizon), or
-[`docs/e2e-krateo-openstack.md`](https://github.com/krateo-blueprints/openstack-nova-operator-kog/blob/main/docs/e2e-krateo-openstack.md)
+[`docs/e2e-krateo-openstack.md`](https://github.com/krateo-blueprints/openstack-nova-provider-kog/blob/main/docs/e2e-krateo-openstack.md)
 for the full reproducible walkthrough. Blueprint repo:
 [github.com/krateo-blueprints/krateo-openstack-blueprint](https://github.com/krateo-blueprints/krateo-openstack-blueprint).
 And [Part 1](https://medium.com/@diego.braga86/openstack-as-a-service-with-krateo-one-composition-one-cloud-1ff0bbb68809)

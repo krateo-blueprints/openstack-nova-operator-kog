@@ -433,8 +433,8 @@ from krateo-blueprints/rook-ceph-blueprint at `2f4ce94`.
 Run it:
 
 ```console
-$ gh workflow run prerelease.yaml -R krateo-blueprints/openstack-nova-operator-kog -f ref=main
-$ gh run download <run id> -R krateo-blueprints/openstack-nova-operator-kog -n prerelease-<version> -D ./prerelease
+$ gh workflow run prerelease.yaml -R krateo-blueprints/openstack-nova-provider-kog -f ref=main
+$ gh run download <run id> -R krateo-blueprints/openstack-nova-provider-kog -n prerelease-<version> -D ./prerelease
 $ kubectl apply -f ./prerelease/compositiondefinition-openstack-nova-operator-kog.yaml
 $ kubectl apply -f ./prerelease/examples/composition.yaml
 ```

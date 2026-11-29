@@ -40,7 +40,7 @@ import re
 import subprocess
 import sys
 
-REPO = "krateo-blueprints/openstack-nova-operator-kog"
+REPO = "krateo-blueprints/openstack-nova-provider-kog"
 VOID_TITLE = "upstream-watch could not ask the question"
 LABEL = "upstream-watch"
 
