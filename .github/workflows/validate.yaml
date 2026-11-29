@@ -124,6 +124,24 @@ jobs:
       - name: Errexit rc-capture detector (detect-rc-capture.py --self-test)
         run: python3 hack/detect-rc-capture.py --self-test
 
+      # THE NOVA-CREATE-WINDOW ARM'S OFFLINE SELF-TESTS RUN HERE, ON EVERY PR. Until now they ran in exactly one
+      # place, nova-create-window-arm.yaml, which is PARKED: dispatch-only, with a cloud-credential gate that runs
+      # first, so it could not reach them and had not run since 2026-11-18. Roughly 130 arms of mutation-tested
+      # classifier logic therefore executed on no pull request, while scripts/validate.py recorded the probe as
+      # covered by that workflow. They are offline by construction (a stub Nova on 127.0.0.1, no credential, no
+      # cluster), so nothing justified the credential gate. Measured on a loaded 8-CPU laptop: capture-watch-stream
+      # 0.4 s, watch-condition-flap 1.8 s, resync-cadence 0.8 s, nova-create-window.py 8.2 s,
+      # probe-nova-create-window.sh 0.3 s, about 12 s together. The arm keeps its own copies (they cost nothing
+      # there); the cloud path stays parked and its credential gate is untouched.
+      - name: nova-create-window arm, offline self-tests (five scripts)
+        run: |
+          set -euo pipefail
+          python3 hack/capture-watch-stream.py --self-test
+          python3 hack/watch-condition-flap.py --self-test
+          python3 hack/resync-cadence.py --self-test
+          python3 hack/nova-create-window.py --self-test
+          bash hack/probe-nova-create-window.sh --self-test
+
       - name: Doc rendering screen, offline arms (check-doc-rendering.py --self-test)
         run: python3 hack/check-doc-rendering.py --self-test
 
