@@ -259,7 +259,7 @@ Substitute the value you read back:
 > - **Verified here (opened the commit):** oasgen-provider PR #1003 is merged to `main` as
 >   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`, committed 2026-11-29T20:46:06Z, subject
 >   "feat(rdc): stamp status.observedGeneration on a converged observe pass (issue 466)
->   (#1003)". **It is in `1.3.0`, and in no earlier release.**
+>   (#1003)". **It is in the `1.3.0` tag, and in no earlier release.** *Tagged is not installable:* as of 2026-11-29 ~22:05Z the published `1.3.0` charts did not pull (see the `1.3.0` row in `docs/configuration.md`), so nothing here says `1.3.0` is available to run.
 >   - **Verified here, 2026-11-29:** the `1.3.0` tag exists: commit `45407236f065`, cut
 >     2026-11-29T21:32:05Z, subject "docs(log): cut the 1.3.0 section and move the README
 >     pin (#1004)". Comparing `71bf0ecb1c2` against `1.3.0` gave `behind_by=1, ahead_by=0`
