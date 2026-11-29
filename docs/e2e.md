@@ -56,8 +56,8 @@ helm upgrade --install oasgen-provider \
 > **The floor is `0.54.1` and declared**, in README and enforced by
 > `verify_provider_floor_declaration`. What changed is that **no page tells a
 > human to install it**, because the floor is exercised where it cannot rot: the
-> smoke workflow runs a two-arm matrix, `floor` and
-> `platform / oasgen 0.98.0` (the floor arm still runs `0.52.0` until the smoke workflow moves to `0.54.1`, which is sequenced separately), on every PR. Coverage that depends on somebody
+> smoke workflow runs a two-arm matrix, `floor / oasgen 0.54.1` and
+> `platform / oasgen 0.98.0`, on every PR (the floor arm runs `0.54.1`). Coverage that depends on somebody
 > following a walkthrough is not coverage.
 >
 > **Versions to avoid as of 2026-11-21:** `0.53.0` and `0.54.0` (no managed

@@ -1308,6 +1308,12 @@ So at `0.52.0` the scoping machinery was fully present and simply never named
 an apiKey Secret, because the path list omitted `apiKey`; the blanket rule
 covered that gap.
 
+**Exercised, not only read.** The smoke `floor` arm runs `0.54.1`
+(`.github/workflows/smoke.yaml`, check `smoke (floor / oasgen 0.54.1)`), starting
+with the pull request that declared this floor; before that the repo had only
+read `0.54.1`'s source. That is a credential-free reconcile of the generated
+kinds, not a read of a responding Nova, and it closes neither gap below.
+
 **Two bounded gaps, so this is not a complete sweep.** The Go code was **not
 read** at `0.98.0`, `0.99.0` or `1.0.0` (same raw byte size as `0.74.0` and
 `1.0.1`, but **not diffed**). The ClusterRole template was **not read** above

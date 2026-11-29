@@ -71,7 +71,7 @@ jobs:
       matrix:
         include:
           - arm: floor
-            oasgen: "0.52.0"
+            oasgen: "0.54.1"
           - arm: platform
             oasgen: "0.98.0"      # installer 0.3.728 chart/files/component-pins.yaml (oasgen-provider and -crds both 0.98.0), read at the tag 2026-11-29
     name: smoke (${{ matrix.arm }} / oasgen ${{ matrix.oasgen }})
@@ -297,7 +297,7 @@ jobs:
           # The VERSION is passed because the field does not exist below
           # oasgen 0.54.0, and "absent because this pin predates it" must not
           # share an outcome with "absent and it should be here". At this
-          # On the `floor` arm (0.52.0) the script SKIPS and says so loudly.
+          # On the `floor` arm (0.54.1) the script SKIPS and says so loudly.
           # On the `platform` arm the field EXISTS, so the gate is live and
           # measures against the EXPECTED allowlist in that script: an eighth
           # warning fails it, and so does one of the seven DISAPPEARING --
@@ -584,7 +584,7 @@ jobs:
   #
   # A MATRIX JOB CAN NEVER PRODUCE A CHECK NAMED `smoke`. GitHub names a matrix
   # job's checks `<job name> (<matrix values>)`, so turning `smoke` into a
-  # matrix renamed its checks to `smoke (floor / oasgen 0.52.0)` and
+  # matrix renamed its checks to `smoke (floor / oasgen 0.54.1)` and
   # `smoke (platform / oasgen 0.74.0)` -- and the context `smoke` then never
   # reports again. Not "reports failure": never reports, which leaves every
   # pull request in this repository BLOCKED with `mergeable: MERGEABLE` and no

@@ -48,10 +48,10 @@ env:
   # #421, which ComputeQuota needs.
   #
   # Do not raise this to a tag nobody has run. EVIDENCE FOR 0.54.1, stated
-  # exactly: its auth-RBAC source (authsecretrbac.go) was READ, and no
-  # smoke arm has run it yet (the smoke floor arm is still 0.52.0 until it is
-  # moved separately), so the first real run of 0.54.1 in this repo's CI is this
-  # one.
+  # exactly: its auth-RBAC source (authsecretrbac.go) was READ, and the smoke
+  # `floor` arm runs it (smoke.yaml matrix, `smoke (floor / oasgen 0.54.1)`) on
+  # every PR, starting with the PR that declared it. A smoke run does not close
+  # the two source-reading gaps recorded in docs/configuration.md.
   OASGEN_VERSION: "0.54.1"
 
 jobs:

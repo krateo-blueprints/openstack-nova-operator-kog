@@ -156,7 +156,7 @@ fetch_baseline(){
     return 1
   fi
   # BY NAME, INTO A DIRECTORY THIS SCRIPT NAMES. smoke is a matrix and publishes
-  # one fingerprint per arm (crd-shape-0.52.0 AND crd-shape-0.74.0, both present
+  # one fingerprint per arm (crd-shape-0.54.1 AND crd-shape-0.98.0, both present
   # in the same run -- verified, not assumed), so an unqualified download pulls
   # both and the `find -print -quit` below picks whichever the filesystem hands
   # back first.
@@ -167,7 +167,7 @@ fetch_baseline(){
   # version guard below correctly refused it -- a deterministic VOID in place of
   # a flaky wrong answer. Measured both ways:
   #     with    -n  ->  <dest>/crd-shape.txt
-  #     without -n  ->  <dest>/crd-shape-0.52.0/crd-shape.txt  (+ the other arm)
+  #     without -n  ->  <dest>/crd-shape-0.54.1/crd-shape.txt  (+ the other arm)
   # So the directory is created here, named for the version asked for, and the
   # guard still has a path to check.
   rm -rf "$dest"; mkdir -p "$dest/crd-shape-$ver"
@@ -584,7 +584,7 @@ EOF
 if [ "${1:-}" = "run" ] && [ "${2:-}" = "list" ]; then echo 123; exit 0; fi
 if [ "${1:-}" = "api" ]; then
   # the artifact listing fetch_baseline consults before downloading
-  echo "crd-shape-${STUB_PIN:-0.52.0}"
+  echo "crd-shape-${STUB_PIN:-0.54.1}"
   exit 0
 fi
 if [ "${1:-}" = "run" ] && [ "${2:-}" = "download" ]; then

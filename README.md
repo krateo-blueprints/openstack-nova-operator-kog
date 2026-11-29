@@ -83,9 +83,10 @@ helm upgrade --install oasgen-provider \
 > On a cluster you created yourself moments ago there is nothing to check.
 >
 > **The snippet version and the floor are two different claims, deliberately.**
-> `0.74.0` is what the platform ships and what this chart's CI exercises
-> alongside the floor; the floor below is the oldest provider this chart is
-> correct on. A cluster already holding anything in the declared range is fine
+> The platform ships `0.98.0` (Krateo installer `0.3.728`, read 2026-11-29), and
+> that is the version the smoke `platform` arm exercises alongside the `floor`
+> arm; the snippet above still names `0.74.0` (a separate, tracked change). The
+> floor below is the oldest provider this chart is correct on. A cluster already holding anything in the declared range is fine
 > as it stands — the floor is a minimum, not a target.
 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
