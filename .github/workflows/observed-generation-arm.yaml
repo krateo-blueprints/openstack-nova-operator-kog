@@ -9,6 +9,25 @@ name: observed-generation-arm
 # and nothing may stamp it. A stamped generation falsifies the convergence gate on
 # the main Observe path, which has no mutation coverage upstream.
 #
+# WHAT THE KIND SET ESTABLISHES. The six CRs fail in two distinct ways. MEASURED
+# HERE, from the raw conditions of run 46318989206 (1.3.0): Ready is present on
+# all six, and all six also carry Synced=False/ReconcileError.
+#   Instance, ComputeFlavor, ComputeServerGroup, ComputeAggregate:
+#       Ready=False, reason CreateOutcomeUnknown
+#   ComputeKeypair, ComputeQuota:
+#       Ready=Unknown, reason ObserveFailed
+# PEER-REPORTED by the oasgen-provider maintainers, NOT VERIFIED HERE (nobody on
+# this side has read that code): #1003 stamps at two call sites, the main Observe
+# and the RESTAction observe, with the convergence gate a separate condition at
+# each. If so, a sample drawn from one failure mode could be blind to a gate that
+# is wrong in the other path, and four-plus-two across modes is stronger evidence
+# than six of one. The spread was noticed, not designed. The table above is the
+# measurement; the call-site claim is the reason it matters, and rests on the
+# maintainers' word alone.
+#
+# IF THIS KIND SET IS EVER NARROWED (e.g. for speed), KEEP AT LEAST ONE KIND FROM
+# EACH FAILURE MODE: one CreateOutcomeUnknown Kind AND one ObserveFailed Kind.
+#
 # DISPATCH ONLY, AND IT MUST STAY THAT WAY. The required status contexts on main
 # are exactly `validate` and `smoke`. This must never become a third: it would
 # block every PR until someone widened branch protection. Its offline
