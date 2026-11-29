@@ -48,10 +48,24 @@
 # REMAINING KNOWN RISK: the dry run skips collect and publish-index, so the 1.14.1 publish-chart and
 # its changed wait loop and curl timeouts are read, not exercised, until the first real tag.
 #
-# THE PIN IS A COMMIT, DEREFERENCED, NOT A TAG OBJECT. `refs/tags/2.3.2` is an annotated tag object
-# 2dfa5a4ea08e0f7b0d33a11cd4cd83aa54a358a7 that PEELS to the commit below. A tag ref and the commit
-# it names are different objects and pinning the tag object pins nothing a runner can check out.
-# Derived from the tag ref and dereferenced through the tag object rather than copied from a message.
+# 2.3.2 -> 3.0.0 (the pin below). The one change that reaches this file is release-oci's `dry_run`
+# input: it is now a STRING, `auto` (default) | `true` | `false`, where 2.3.2's was a boolean defaulting
+# to false. This file declares its own `dry_run` input (default true) and passes the recipe expression
+# below, which evaluates to the literal `true` or `false` on every event (on a tag push it is `false`:
+# publish, as before), so its behaviour is unchanged and the bump is PIN-ONLY. Passing `auto` instead
+# would also work and is deliberately NOT done here: one change at a time. Read in the 2.3.2..3.0.0 diff
+# (release-oci.yaml, 100 lines; the rest is a mode test): a new `mode` job resolves the input and prints
+# `mode: <dry-run|publish> (reason: ...)`, and the index job's gate reads that output instead of
+# `!inputs.dry_run`. UNEXERCISED until a dispatched dry run: this is read, not run, and the dry run
+# rehearses rather than publishes.
+#
+# THE PIN IS A COMMIT, DEREFERENCED, NOT A TAG OBJECT. `refs/tags/3.0.0` is an annotated tag object
+# 0b5c277d469b0548b7e194c51369cfc01f2376f3 that PEELS to the commit below
+# (`git ls-remote ... refs/tags/3.0.0 refs/tags/3.0.0^{}`; the same read on 2.3.2 returned the
+# 2dfa5a4 object and the ce07893 commit this file used to pin, which is the control that the
+# dereference is real). A tag ref and the commit it names are different objects and pinning the tag
+# object pins nothing a runner can check out. Derived from the tag ref and dereferenced through the
+# tag object rather than copied from a message.
 name: release
 
 on:
@@ -95,7 +109,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@ce0789323d6a51a9928d574b420a0e57385c1498 # 2.3.2
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@31035dde1b693ee7aaa8a49a3e79627775b5656e # 3.0.0
     with:
       # On a tag the ref name IS the version; on a dispatch it is a branch name, so the input
       # supplies it.
