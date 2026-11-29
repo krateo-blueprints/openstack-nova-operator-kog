@@ -257,8 +257,17 @@ Substitute the value you read back:
 >   relayed it to us. We have not re-run it, and it is a census of those fleets' kinds,
 >   not of this chart's.
 > - **Reported, not verified here:** the upstream fix is oasgen-provider PR #1003.
+> - **Verified here (opened the file):** Composition CRs are a different population
+>   from the oasgen-generated CRs this page is about, and they do get the field:
+>   `statusprojection.SetObservedGeneration(mg)` is called at
+>   `internal/composition/support.go:146` in
+>   `krateo-platformops/composition-dynamic-controller`, read on `main` at
+>   `2e0dcdc3d263e1fe7bb697ec42ff12cca14ea03a`. So "nothing stamps it" is scoped to
+>   oasgen-generated CRs, not to Krateo in general. Untested explanation for why this
+>   does not conflict with the census: its samples may all be oasgen-generated CRs. We
+>   have not checked that.
 >
-> *Correction:* an earlier version of this paragraph carried a source-level premise
+> *Correction:* the line reference relayed to us for the Composition caller was wrong (the file has 215 lines); the citation above is the one we opened. Separately, an earlier version of this paragraph carried a source-level premise
 > about the runtime library from the oasgen-provider maintainers. They withdrew it, so
 > it has been removed and is not evidence for anything above. The recommendation does not
 > rest on it.
