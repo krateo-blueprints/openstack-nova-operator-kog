@@ -103,7 +103,8 @@ restdefinitions:
     resourceGroup: nova.openstack.krateo.io
     resourceKind: ComputeVolumeAttachment
   quota:
-    # ENABLED as of the 0.52.0 pin. It shipped `false` from the day it was
+    # ENABLED since oasgen 0.52.0 (the declared floor is now 0.54.1, which
+    # carries the same fix). It shipped `false` from the day it was
     # written because Nova's PUT /os-quota-sets/{tenant_id} sets
     # additionalProperties:false and rejected the tenant_id that KOG put in the
     # body. oasgen-provider#421 (first released in 0.52.0) fixed the generator

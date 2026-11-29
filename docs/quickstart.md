@@ -39,7 +39,7 @@ helm upgrade --install oasgen-provider \
 > release `0.3.673` pins, so they no longer downgrade a platform cluster. What
 > they *can* still downgrade is a cluster running something **newer than
 > `0.74.0`**, and that case is exactly as silent. This chart needs a provider
-> **at or above** `0.52.0`, not one at exactly `0.52.0`, so an existing newer
+> **at or above** `0.54.1`, not one at exactly `0.54.1`, so an existing newer
 > provider is already correct. The one-command preflight, the measured list and
 > the one thing about it that has NOT been measured are in
 > [configuration](./configuration.md#installing-this-pin-onto-a-cluster-that-already-has-a-provider).
@@ -53,7 +53,7 @@ helm upgrade --install oasgen-provider \
 >
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
 > oasgen-provider appVersion `0.10.0`, which predates `apiKey` support and will
-> reject this chart's security scheme. **The floor is 0.52.0**, and the
+> reject this chart's security scheme. **The floor is 0.54.1**, and the
 > commands above install the platform's `0.74.0` (see
 > [configuration](./configuration.md)); `apiKey` first worked in 0.19.0, but
 > **0.26.1 is a hard floor** -- below it the `krateo.io/connector-verbose`

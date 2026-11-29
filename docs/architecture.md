@@ -125,7 +125,7 @@ securitySchemes:
 > `1da37f6` is absent at `0.43.0` and present from **`0.44.0`** (#304/#338). A
 > second, distinct defect — a *spec-field* header never populated from the CR —
 > is `4acbf8a`, absent at `0.49.0` and present from **`0.50.0`** (#305/#392).
-> **This chart's pin, `0.52.0`, carries both.** They fail in opposite directions,
+> **Every version this chart supports (`>= 0.54.1`, so above `0.50.0`) carries both** — read from the version order here, not re-measured at `0.54.1` itself; the measured carrier was `0.52.0`. They fail in opposite directions,
 > which is the discriminator: one is sent without the header and logs nothing, the
 > other is never sent and logs `missing header: <name>`.
 >
@@ -196,7 +196,7 @@ securitySchemes:
 > that is visible, and the file in question had no stamp. The device worked; I did
 > not read it.
 
-`oasgen-provider` (**0.52.0, or >= 0.54.1 — not 0.53.0 or 0.54.0**) generates an `APIKeyAuth` block onto the
+`oasgen-provider` (**>= 0.54.1**) generates an `APIKeyAuth` block onto the
 `<Kind>Configuration` CRD from that scheme:
 
 ```yaml

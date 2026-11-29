@@ -63,8 +63,11 @@ IP literal still avoids depending on cluster DNS from the controller pod.
 
 ## Version floor (security)
 
-Pin **oasgen-provider `0.52.0`, or `0.54.1` or later. NOT `0.53.0` and NOT
-`0.54.0`** — both break every kind this chart ships.
+Use **oasgen-provider `0.54.1` or later**. `0.53.0` and `0.54.0` break every
+kind this chart ships and are below the floor; `0.52.0` was the old floor and is
+no longer supported (it only worked through a grant `0.53.0` removed). The
+mechanism, from upstream source, is in
+[Why the floor is 0.54.1](#why-the-floor-is-0541).
 
 > [!CAUTION]
 > **`0.53.0` and `0.54.0` cannot read their auth Secret when the Configuration
@@ -87,7 +90,7 @@ Pin **oasgen-provider `0.52.0`, or `0.54.1` or later. NOT `0.53.0` and NOT
 > |---|---|---|
 > | version | collector covers `apiKey` | blanket `secrets` grant | verdict |
 > |---|---|---|---|
-> | `0.52.0` | **no** (0 mentions) | **present** | **safe, and the pin** — the grant covers the gap |
+> | `0.52.0` | **no** (0 mentions) | **present** | worked only because the blanket grant covers the gap; **below the floor, no longer supported** |
 > | `0.53.0` | **no** (0 mentions) | **removed** | **CONFIRMED broken** |
 > | `0.54.0` | **no** (0 mentions) | removed | **CONFIRMED broken** — also measured on live images |
 > | `0.54.1` | **yes** (3 mentions) | removed | fixed |
@@ -124,8 +127,8 @@ Pin **oasgen-provider `0.52.0`, or `0.54.1` or later. NOT `0.53.0` and NOT
 > `0.85.1` read safe and **cannot create a controller at all**. Installability is a separate
 > question with separate evidence, and nothing in this table is a recommendation.
 >
-> **This adds measured rows. It does not move the floor.** The documented floor is unchanged:
-> **`>= 0.52.0 except 0.53.0, 0.54.0`** (the pin stays `0.52.0`). A `1.1.0` row is a reading,
+> **This adds measured rows. It does not move the floor.** The documented floor is
+> **`>= 0.54.1`** (it was `>= 0.52.0 except 0.53.0, 0.54.0` when these rows were added). A `1.1.0` row is a reading,
 > not a recommendation to run `1.1.0`.
 >
 > **`1.1.0`'s CONSUMER FILE GREW 2552 BYTES (17276 → 19828) AND THE MEASURE STILL PASSES.**
@@ -903,7 +906,7 @@ go/rest-dynamic-controller/internal/tools/client/restclient.go
   0.82.0   79275    go-source        4                4
 ```
 
-**So on this chart's `0.52.0` pin the vendor error body reaches the log
+**So at `0.52.0` (this chart's pin when this was measured; the floor is now `0.54.1`, which was NOT measured — re-measure before relying on it) the vendor error body reaches the log
 genuinely unredacted**, and three of us read `validators.go` — which has never
 contained the redaction — and each concluded from its absence there that there
 was none anywhere.
@@ -923,7 +926,8 @@ version, including `main`**.
 
 | | |
 |---|---|
-| `0.52.0` (this chart's pin) | snippet **unredacted**; every vendor error body reaches the log at `Info` |
+| `0.52.0` (the pin when measured) | snippet **unredacted**; every vendor error body reaches the log at `Info` |
+| `0.54.1` (the current floor) | **NOT MEASURED** — between the `0.52.0` and `0.57.0` rows, so needs its own reading |
 | `0.57.0` and above | redacted **by value**, against secretRef-resolved values **only** |
 | this chart's credential | an `apiKey` **header**, not a secretRef value — **not covered at any version** |
 | still unmeasured | whether Nova or Keystone echo the token in a 4xx body |
@@ -971,8 +975,8 @@ the generator to satisfy a log filter.
 | `0.49.0` | **#367** *can* change generated CRD shape by merging a parameter's constraint into the body schema; this chart is unexposed, verified from the six assets (no parameter carries a constraint) **and** from the generated CRDs -- `hack/crd-shape.py` fingerprints are byte-identical at 0.48.0 and 0.49.0, 212 lines each. **#373** (a findby/list that matched no item no longer counts as proof of absence) is **NOT a path this chart traverses**: all six RestDefinitions declare `create`, `delete` and `get` only, and no `findby`, so there is no list-based existence check here for the fix to reach. An earlier version of this row claimed the opposite; it was wrong. |
 | `0.50.0` | **hard minimum for this chart, and the pin it is exercised against.** Below it, a credentialed request's destination host was never validated: the OAS document's `servers[0]` set the base URL, the credential was attached unconditionally, and nothing in between checked where the request was going. So a `302` from the configured Nova endpoint sent the Keystone token to the redirect target — **a host this chart's documents never name**. Measured in a kind cluster on 0.49.0, with the receiving host reporting what it got: `x_auth_token=PRESENT`. Fixed by oasgen-provider [#379](https://github.com/krateo-platformops/oasgen-provider/issues/379) part 2, which validates the destination at the request path. Re-measured on 0.50.0 with the same harness: the hop is refused, and a legitimate same-host create still succeeds. `hack/probe-redirect.sh` and `hack/probe-361.sh` are the two arms; neither is a verdict alone. **The two measurements are not equally strong, and the difference is worth knowing.** The 0.49.0 result is self-proving: a token arriving at the receiving host cannot happen unless the hop happened, so nothing else explains `x_auth_token=PRESENT`. The 0.50.0 result is a refusal, and at the time it was recorded **nothing asserted that the mock had served the 302 at all** — a mock that had stopped redirecting would have produced the identical output, and so would a policy that refused everything (the caveat already stated). The probe gained a gate for the first of those on 2026-11-12: it now reads the redirecting mock's own access log for a POST answered with a 302 and VOIDs if there is none. **A re-run on 0.50.0 would therefore be stronger evidence than the run this row cites, which has not been redone.** No configuration is needed here — all six assets declare one `servers[0]` and zero per-operation overrides, so the permitted set is exactly the operator's `nova.url`. `rdc.endpointAllowlist` is for a deployment whose OpenStack sits behind a redirecting proxy; `rdc.allowAnyHost` disables the redirect check too, which its name does not say. |
 
-| `0.52.0` | **hard minimum while `quota.enabled` is `true`, and the current pin.** Carries **#421** (for [#419](https://github.com/krateo-platformops/oasgen-provider/issues/419)): a `requestFieldMapping` no longer deletes the spec property it reads from. All three `ComputeQuota` verbs map `inPath: tenant_id` → `spec.tenant_id`, and below `0.52.0` that self-reference made the generator delete `spec.tenant_id`, so the verbs read a property that does not exist. Keeping `tenant_id` in the request body kept the property alive but made Nova return 400 (`additionalProperties: false`), so the resource could not be both generated and callable — which is why it shipped disabled. Measured on the same document: `0.50.0` with `tenant_id` removed → `spec.tenant_id` **absent** (CRD resourceVersion 680 → 1647, so it did regenerate); `0.52.0` with it removed → **present and required**, `quota_set` 7 children as the control. On the wire against a request-logging stand-in: `PUT /v2.1/p/os-quota-sets/proj-arm23 body={"quota_set":{...}}` — template substituted, `tenant_id` absent from the body, CR `Ready=True/Available`. Over-reach was checked too and did not happen: the four `status.*`-sourced mappings still produce no `spec.id`, so `ComputeFlavor`/`Instance`/`ComputeAggregate`/`ComputeServerGroup` stay creatable. The quota-disabled fingerprint is **byte-identical** to `0.50.0` (212 lines, 10 CRDs, 211 constrained fields), and our documents contain zero `nullable` and zero `minProperties` so #424 cannot have moved it. Set `quota.enabled: false` and `0.50.0` is sufficient again. |
-| `0.56.0` | **not the pin, but MEASURED against this chart.** Fresh renders of all six documents on `0.52.0` and on `0.56.0`, fingerprinted with the same instrument (asserted by the keyword stamp on line 1 of each) and the provider image verified per render: **254 → 260 constrained fields, and the entire difference is `status.observedGeneration type=integer format='int64'` added to all six resource kinds.** Nothing in `spec` changed, so no CR that validates on `0.52.0` can be rejected by `0.56.0`, and **zero new `default=`** — the one keyword whose appearance is unrecoverable, because the API server materialises a default onto existing objects and `kubectl apply` will not prune the result. Cross-checked outside the fingerprint: 0 of 12 served versions declare `observedGeneration` at `0.52.0`, 6 of 12 at `0.56.0`; the github-provider-kog session independently measured 32 of 32 on a fresh `0.56.0` install of a different document set, so the field is not specific to ours. The three fields the provider's own 0.56.0 notes describe (`status.secretRefRBACNamespaces`, `status.secretRefDigest`, `spec…resolver.when`) are **not on the generated kinds at all** — they are declared on `restdefinitions.ogen.krateo.io`, which ships in `oasgen-provider-crds` and is updated by helm directly. That is the real reason the two charts must move together: a lagging CRDs chart means the provider writes status fields its own CRD does not declare, and the API server prunes them. **The pin stays `0.52.0` — this is evidence, not a decision.** What an *upgrade* does, as opposed to a fresh render, is below the table. |
+| `0.52.0` | **hard minimum while `quota.enabled` is `true`; satisfied by the current floor `0.54.1`, and the former pin.** Carries **#421** (for [#419](https://github.com/krateo-platformops/oasgen-provider/issues/419)): a `requestFieldMapping` no longer deletes the spec property it reads from. All three `ComputeQuota` verbs map `inPath: tenant_id` → `spec.tenant_id`, and below `0.52.0` that self-reference made the generator delete `spec.tenant_id`, so the verbs read a property that does not exist. Keeping `tenant_id` in the request body kept the property alive but made Nova return 400 (`additionalProperties: false`), so the resource could not be both generated and callable — which is why it shipped disabled. Measured on the same document: `0.50.0` with `tenant_id` removed → `spec.tenant_id` **absent** (CRD resourceVersion 680 → 1647, so it did regenerate); `0.52.0` with it removed → **present and required**, `quota_set` 7 children as the control. On the wire against a request-logging stand-in: `PUT /v2.1/p/os-quota-sets/proj-arm23 body={"quota_set":{...}}` — template substituted, `tenant_id` absent from the body, CR `Ready=True/Available`. Over-reach was checked too and did not happen: the four `status.*`-sourced mappings still produce no `spec.id`, so `ComputeFlavor`/`Instance`/`ComputeAggregate`/`ComputeServerGroup` stay creatable. The quota-disabled fingerprint is **byte-identical** to `0.50.0` (212 lines, 10 CRDs, 211 constrained fields), and our documents contain zero `nullable` and zero `minProperties` so #424 cannot have moved it. Set `quota.enabled: false` and `0.50.0` is sufficient again. |
+| `0.56.0` | **not the pin, but MEASURED against this chart.** Fresh renders of all six documents on `0.52.0` and on `0.56.0`, fingerprinted with the same instrument (asserted by the keyword stamp on line 1 of each) and the provider image verified per render: **254 → 260 constrained fields, and the entire difference is `status.observedGeneration type=integer format='int64'` added to all six resource kinds.** Nothing in `spec` changed, so no CR that validates on `0.52.0` can be rejected by `0.56.0`, and **zero new `default=`** — the one keyword whose appearance is unrecoverable, because the API server materialises a default onto existing objects and `kubectl apply` will not prune the result. Cross-checked outside the fingerprint: 0 of 12 served versions declare `observedGeneration` at `0.52.0`, 6 of 12 at `0.56.0`; the github-provider-kog session independently measured 32 of 32 on a fresh `0.56.0` install of a different document set, so the field is not specific to ours. The three fields the provider's own 0.56.0 notes describe (`status.secretRefRBACNamespaces`, `status.secretRefDigest`, `spec…resolver.when`) are **not on the generated kinds at all** — they are declared on `restdefinitions.ogen.krateo.io`, which ships in `oasgen-provider-crds` and is updated by helm directly. That is the real reason the two charts must move together: a lagging CRDs chart means the provider writes status fields its own CRD does not declare, and the API server prunes them. **The pin was `0.52.0` when this was written and is now a `0.54.1` floor — this row is evidence, not a decision.** What an *upgrade* does, as opposed to a fresh render, is below the table. |
 | `0.80.0` | **not the pin, but MEASURED against this chart, 2026-11-17.** The first render of these six documents above `0.56.0`, run credential-free on kind v1.36.1 with the provider image verified running (`ghcr.io/krateo-platformops/oasgen-provider:0.80.0`) and `nova.url` pointed at RFC 2606 `nova.invalid`. **Result: 6 RestDefinitions `Ready=True/Available` + `Synced=True/ReconcileSuccess`, 6 resource CRDs and 6 Configuration CRDs Established, every served resource version has a controller watching it (`hack/assert-served-controlled.py`), the apiKey block unchanged (`tokenRef` 30 and `valuePrefix` 6 occurrences in both fingerprints), 9 sample CRs matching the published GVKs, and all four sample files passing `--dry-run=server`.** Shape diff against the `0.52.0` artifact CI published on `8be9405`, same instrument: **253 → 259 constrained fields, entirely six `status.observedGeneration type=integer format='int64'` lines, one per resource kind.** Nothing in `spec`, no new constraint, **zero new `default=`** — so no CR that validates on the pin can be rejected here. **THE ABSOLUTE COUNTS DO NOT MATCH THE `0.56.0` ROW ABOVE AND THAT IS NOT AN ERROR IN EITHER:** that row measured `254 → 260` before #150 removed `status.server_group.project_id` (the microversion-gated field Nova never returns at 2.1), which is exactly one constrained field. Across chart states only the **deltas** are comparable, and both are `+6` observedGeneration. Get the baseline with `gh run download` from the latest green smoke run rather than re-rendering `0.52.0` — CI uploads it as `crd-shape-$OASGEN_VERSION`. **Seven `status.schemaWarnings` appear, and whether they are NEW is unmeasurable:** the field does not exist below `0.54.0`, so at the pin the condition has nowhere to be reported. Five are the #325 fix describing itself (*"parameter `id` is omitted from the generated spec because verb `get` supplies it with a request-direction fieldMapping"*) and one is `ComputeQuota`'s `identifiers.tenant_id` not appearing in the response, which is expected for that kind and harmless only because no kind here declares a `findby`. The seventh is real and is below the table. **SIX IS THE COUNT AS OF THAT DATE AND IS NOT EDITED HERE.** The chart now declares **seven** kinds: `ComputeVolumeAttachment` was added on 2026-11-19 and ships `enabled: false`, so a default install still renders six and this reading remains exactly reproducible. The seventh was measured separately at `0.80.0` on 2026-11-21 (run `44884303626`): installed with the kind enabled, its generated CRD served, `spec.volumeAttachment.volumeId` present, and its controller issuing a substituted request on the wire. **Two dates, two readings, neither overwriting the other** — a number inside a dated measurement is evidence, and bumping it to match a later chart state is how evidence becomes a claim. **The pin stays `0.52.0` — Diego's call, 2026-11-17, with this measurement in hand.** Moving is now low-risk rather than necessary, and the cost of moving is named: crossing `0.54.0` switches `scripts/check-schema-warnings.py` from SKIP to measuring, so `smoke` goes red on these seven until each is triaged or exempted. |
 | `0.82.0` | **not the pin, MEASURED, and the first real run of `hack/render-check.sh`.** Same arms as the `0.80.0` row and the same result: 6/6 RestDefinitions Ready+Synced, 12 CRDs Established, every served version controlled, apiKey block unchanged, and a shape diff against the `0.52.0` baseline of exactly the six `status.observedGeneration` lines (253 → 259). **And the fingerprint is BYTE-IDENTICAL to `0.80.0`** — 17234 bytes each, `diff` empty, with a planted line as the control proving the comparison was not blind. **That confirms a prediction made from code rather than measurement**, which is worth recording because the two agreed: the oasgen-provider session predicted an empty diff from three checks, each able to come back the other way — the plumbing/crdgen pin unchanged at `v1.93.0` across 0.80.0, 0.81.0, 0.82.0 and `main`; 5 of 11 changed generator files all belonging to #805, the 5 being the filter's own control; and #805 touching the create **response** path, which feeds neither `getBaseSchemaForSpec` (the request body) nor `getBaseSchemaForStatus` (`get`/`findby` responses). **The seven `schemaWarnings` are the same seven, including the `202` one** — so #805 is **not** in 0.82.0, consistent with it sitting in a held 0.83.0. **This row used to end "the 202 warning disappearing is therefore the signal that the generator half has landed". THAT WAS WRONG BY CONSTRUCTION** — see the `0.83.0-rc1` row. |
 | `0.83.0-rc1` | **MEASURED 2026-11-18, AND THE TAG NO LONGER EXISTS — this row cannot be re-verified.** `git ls-remote --tags` on oasgen-provider returns **zero** `-rc` tags (211 tag refs returned, as the control that the remote answered), so neither `0.83.0-rc1` nor `-rc2` resolves today. The measurements below were taken while they did; they are kept because the *lesson* is version-independent, but anyone re-running them will get "no commit found for the ref" and that is the tag's absence, not a failed measurement. **DO NOT PIN IT: all six controllers come up and reconcile NOTHING.** Every generated Role pairs `create` with `resourceNames` scoped to the Role's own name, which RBAC cannot authorize — the name of an object being created is in the request body, not in the authorization attributes — so the Lease create is denied. The controller does not crash: `unstructured-runtime`'s ownership `select{}` has no timeout and no `os.Exit`, client-go retries forever, and **no workers start**. Measured here, 6 of 6, with every column a reasonable person would check green: `avail=1 ready=1 restarts=0 waiting=-`, each logging *"Waiting for the ownership lease before reconciling"* and never *"Holding the ownership lease; starting workers"*. **THE IN-CLUSTER CONTROL IS THE PROVIDER'S OWN ROLE:** `oasgen-provider-leader-election` carries the same group, resource and `create` verb with `resourceNames=(any)` and works. Same authorizer, same namespace, same moment, saying yes to one shape and no to the other — which rules out an environmental explanation from inside one reading. Fixed upstream in oasgen#814, unreleased; **three signals agree with the broken install** and are each insufficient: pod availability (there is no readiness probe, so Ready means only that the container is running — and the mechanism is worth stating precisely: `rdc.readinessProbe` is **ABSENT** from the provider chart's `values.yaml`, measured at `0.74.0` with its 22 top-level keys as the control, while the provider's own controller Deployment template already pipes that value through `toYaml`. So the rendered `readinessProbe: null` comes from the absence, not from anyone declaring null — a reader hunting for a `null` to change will find nothing to edit. This page said "ships `null`" until 2026-11-18, which was right in effect and wrong in mechanism), restart counts (nothing exits), and `RestDefinition` `Ready=True/Synced=True` — the last being the field a platform surfaces, so the most convincing of the three. Only the log pair disagrees (oasgen#815). **Also, and separately:** a shape diff against the `0.52.0` baseline of exactly the same six `status.observedGeneration` lines as `0.80.0` and `0.82.0` — three releases now agree, so #805 changed nothing about the generated shape, as was predicted from code. **But the seven `schemaWarnings` are still the same seven, the `202` one included.** **THE TRIGGER THIS PAGE RECORDED COULD NEVER HAVE FIRED.** #805 makes a **declared** `successCodes` reach the generator, and this chart declares none — so the warning persists at `0.83.0-rc1` exactly as at `0.82.0`, and would persist at every future release until something declares `202`. It also contradicted the order of operations written beside it — *move the pin, confirm the generator honours it, **then** declare `successCodes`* — which puts the declaration last and therefore makes the warning's disappearance an effect of **our own change**, never a signal arriving from upstream. **The real confirmation is an experiment:** declare `successCodes: [202]` on the server create verb in a staged copy, render at `0.83.0-rc1`, and check the warning clears. If it does not, the generator half is broken and the declaration must not ship. Declaring it against this chart's `0.52.0` pin would be the stored-and-ignored state described below, since the field is present in the CRD at `0.52.0` and honoured at runtime while the generator ignores it. |
@@ -1039,7 +1043,7 @@ different consequence: if a future experiment stages it on a read verb, expect a
 diff and do not read it as a regression.
 
 > [!WARNING]
-> **DO NOT DECLARE IT AT THIS CHART'S `0.52.0` PIN.** The field is present in
+> **DO NOT DECLARE IT AT THIS CHART'S PIN (written against `0.52.0`; the floor is now `0.54.1`, whose CRD was not read, though `0.54.0`'s has the same line).** The field is present in
 > the CRD at `0.52.0` (line 1738) and rest-dynamic-controller honours it at
 > runtime, while the generator ignores it — so it would be **stored and obeyed
 > by half the system**, which reads as configured and is worse than absent.
@@ -1215,8 +1219,10 @@ below every line of this table. Install from the OCI charts under
 
 
 > [!IMPORTANT]
-> **Three rows say "hard minimum", for three independent reasons, and the
-> effective floor is the highest of them: `0.52.0`.** Below `0.26.1` the verbose
+> **Four reasons set a floor, and the effective floor is the highest of them:
+> `0.54.1`** (the fourth, apiKey Secret access, is the newest and is explained in
+> [Why the floor is 0.54.1](#why-the-floor-is-0541); it was added after the
+> three below, which were written when the highest was `0.52.0`). Below `0.26.1` the verbose
 > request dump wrote credential *headers* to pod logs in cleartext; below
 > `0.50.0` a credentialed request's destination host was never validated; below
 > `0.52.0` this chart's enabled `ComputeQuota` is unusable, because the
@@ -1229,6 +1235,63 @@ below every line of this table. Install from the OCI charts under
 > The third is the only one that is **this chart's own doing**: it became a floor
 > the moment `quota.enabled` flipped to `true`. Set `quota.enabled: false` and
 > `0.50.0` is sufficient again.
+
+### Why the floor is 0.54.1
+
+**Source reading, not a run.** Everything in this section is read from upstream
+source at the named tags (`krateo-platformops/oasgen-provider`), 2026-11-29. It
+explains a floor; it is not a statement that any version was reconciled against
+a live Nova.
+
+All six of this chart's documents are `apiKey`. The provider grants the
+rest-dynamic-controller read access to the auth Secret through Roles that name
+the Secret (`resourceNames`-scoped), built in
+`go/oasgen-provider/internal/tools/deploy/authsecretrbac.go` from a list of
+credential reference paths, `authSecretRefPaths`. Whether an `apiKey` Secret is
+readable depends on two independent facts, and the three releases differ in
+both:
+
+| tag | `authSecretRefPaths` | cluster-wide `secrets` read |
+|---|---|---|
+| `0.52.0` | `basic.usernameRef`, `basic.passwordRef`, `bearer.tokenRef` only (lines 26-29); **zero `apiKey` mentions** | **present**: `helm/oasgen-provider/assets/rdc/rbac/clusterrole.yaml`, 1702 B, line 19 `resources: ["secrets"]`, line 20 `verbs: ["get","list","watch"]` |
+| `0.53.0` | unchanged (basic and bearer only) | **removed**: the file is 2196 B and has no uncommented `secrets` line |
+| `0.54.0` | unchanged (0 apiKey mentions) | removed |
+| `0.54.1` | line 41 `var authSecretRefPaths = oas2jsonschema.AuthSecretRefPaths()`; **3 apiKey mentions** | removed |
+
+- **`0.52.0` worked by accident.** The Roles never covered an `apiKey` Secret,
+  but the ClusterRole read every Secret in the cluster, so the gap cost
+  nothing. It was never correct on its own, and it required a cluster-wide
+  read of all Secrets.
+- **`0.53.0` and `0.54.0` are broken.** The blanket read was removed while the
+  path list still knew only basic and bearer, so an `apiKey` Secret had **no
+  grant at all**. Every generated kind fails to read its credential. This is
+  the mechanical cause of the break this page records as measured above.
+- **`0.54.1` is the first version correct on its own.** The paths are derived
+  by the provider, `apiKey` included, so every Secret is read through a
+  properly scoped Role and nothing needs the cluster-wide grant. Upstream says
+  so at lines 36-37 of that file: *"The release could not reconcile any
+  apiKey-authenticated resource."*
+
+Hence the floor is the contiguous `>= 0.54.1`. `0.53.0` and `0.54.0` are below
+it, so no exception clause is needed to exclude them, and
+`scripts/validate.py` no longer parses one.
+
+**Two bounded gaps, so this is not a complete sweep.** The Go code was **not
+read** at `0.98.0`, `0.99.0` or `1.0.0` (same raw byte size as `0.74.0` and
+`1.0.1`, but **not diffed**). The ClusterRole template was **not read** above
+`0.54.1` except at `0.74.0` and `1.0.1`. The table above this section measures
+the grant at those versions by a different instrument; this section does not
+add to it.
+
+**One thing the pin move does NOT settle.** Moving `.github/workflows/validate.yaml`
+to `0.54.1` makes `hack/prebump-gate.py` refuse the `0.52.0 -> 0.54.1` step
+(`render.go` changed, +74 -15, and `go.mod` moves plumbing v1.14.2 -> v1.27.0).
+Read here: in `render.go` the `Version: DefaultVersion` and `gvk.Version`
+expressions are untouched, and plumbing's `crdgen/version.go` (the file
+defining `NormalizeVersionName`) is the same blob (`bfe19217...`) at both
+plumbing tags. That reads as "the derived apiVersion did not move", but it is a
+source reading and the gate has no way to record it; see the PR that introduced
+this section.
 
 ### Installing this pin onto a cluster that already has a provider
 
@@ -1243,7 +1306,7 @@ older build of an object other operators depend on.
 **The divergence is real and current.** `krateo-platformops/installer` at
 release **`0.3.673`** pins both `oasgen-provider` and `oasgen-provider-crd` at
 **`0.74.0`** (read from [component-pins.yaml at that tag](https://github.com/krateo-platformops/installer/blob/0.3.673/chart/files/component-pins.yaml),
-not from its default branch). This repo pins `0.52.0` and enforces it in CI, for the
+not from its default branch). This repo's floor is `0.54.1`, enforced by `scripts/validate.py`, for the
 reason in the table above. Neither number is wrong; they answer different
 questions. What is wrong is an install snippet that assumes they agree.
 
@@ -1291,13 +1354,13 @@ A method that reported it missing would have been reporting its own failure.
 >
 > **Empty output** means no provider is installed: run the snippet as written.
 >
-> **A tag at or above `0.52.0`** means the cluster already satisfies this
+> **A tag at or above `0.54.1`** means the cluster already satisfies this
 > chart's floor. **Do not run the snippet** — this chart needs a provider at or
-> above `0.52.0`, not one at exactly `0.52.0`, so an existing newer provider is
+> above `0.54.1`, not one at exactly `0.54.1`, so an existing newer provider is
 > already correct and re-installing can only lower it. Skip to installing this
 > chart.
 >
-> **A tag below `0.52.0`** is the only case where an upgrade is both needed and
+> **A tag below `0.54.1`** is the only case where an upgrade is both needed and
 > safe, and it is still shared: raising it affects every KOG in that cluster.
 >
 > The **image tag** is the authoritative version. `appVersion` is uniformly

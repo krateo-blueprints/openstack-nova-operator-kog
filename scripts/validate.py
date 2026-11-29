@@ -156,11 +156,11 @@ def verify_documented_pin(errors):
     *below their floor* -- and the proxy broke the moment the README began
     documenting the platform's `0.74.0` while validate keeps exercising the
     floor. Two correct versions serving two different purposes is not drift.
-    What would be drift is a documented version below the floor, or one of the
-    two versions the floor declaration excludes, and that is what is checked now.
-    The floor and its exclusions are read from README.md's single machine-readable
+    What would be drift is a documented version below the floor, and that is
+    what is checked now.
+    The floor is read from README.md's single machine-readable
     declaration -- the same line verify_provider_floor_declaration validates --
-    so there is still exactly one place either can be changed.
+    so there is still exactly one place it can be changed.
 
     The docs spell versions out in prose, so nothing otherwise stops them
     drifting; `aruba-provider-kog` had four documented paths below their floor,
@@ -213,16 +213,16 @@ def verify_documented_pin(errors):
 
     # The range predicate, asserted against an EXPLICIT range so these do not
     # change meaning when README's declaration does.
-    _r = ((0, 52, 0), [(0, 53, 0), (0, 54, 0)])
-    assert _outside_declared_range("0.52.0", _r) == ""      # the floor itself
+    _r = (0, 54, 1)
+    assert _outside_declared_range("0.54.1", _r) == ""      # the floor itself
     assert _outside_declared_range("0.74.0", _r) == ""      # the platform pin
-    assert "below the declared floor" in _outside_declared_range("0.51.0", _r)
-    assert "excludes" in _outside_declared_range("0.53.0", _r)
-    assert "excludes" in _outside_declared_range("0.54.0", _r)
+    assert "below the declared floor" in _outside_declared_range("0.54.0", _r)
+    assert "below the declared floor" in _outside_declared_range("0.53.0", _r)
+    assert "below the declared floor" in _outside_declared_range("0.52.0", _r)
     assert "SemVer" in _outside_declared_range("0.74", _r)
     # A MISSING DECLARATION IS NOT A PASS -- the one arm that keeps this screen
     # from going quiet if the floor line is ever deleted.
-    assert "missing instrument" in _outside_declared_range("0.74.0", (None, []))
+    assert "missing instrument" in _outside_declared_range("0.74.0", None)
 
     for f in _docs():
         if f.replace(os.sep, "/") in HISTORICAL_DOCS:
@@ -795,66 +795,49 @@ def verify_no_pipe_from_large_producer(errors):
 # ---------------------------------------------------------------------------
 # THE PROVIDER-FLOOR DECLARATION MUST HAVE A READER.
 #
-# README.md carries a machine-readable floor and a comment saying it is "Read by
-# the create-reachability screen (hack/validate-findby-identifiers.py), which
-# requires exactly ONE such declaration and refuses a floor below 0.52.0, an
-# exclusion at or below the floor, or a duplicate exclusion."
+# README.md carries a machine-readable floor, and this is its reader: exactly ONE
+# declaration, a floor not below FLOOR_MIN, in the plain form `>= X.Y.Z`.
 #
-# THAT SCREEN DOES NOT EXIST IN THIS REPOSITORY. Measured 2026-11-18: the file is
-# absent and nothing anywhere references it. So the declaration had no reader and
-# the comment asserted a gate that runs nowhere -- the same defect this repo
-# found in its own CI description, where README and docs/release.md both claimed
-# a shellcheck step that `grep -ri shellcheck .github/` could not find.
-#
-# It was going to arrive as a copy from another repository, which this session
-# was denied permission to make. Rather than leave a false claim standing until
-# that is resolved, the four rules are implemented here from the specification
-# the comment itself gives. The findby half of that other screen has nothing to
-# do here anyway: 0 findby verbs across all six RestDefinitions, rendered and
-# counted with a 6-of-6 control.
-#
-# WHY 0.52.0 AND NOT ">= anything": 0.53.0 and 0.54.0 broke apiKey RBAC and all
-# six of this chart's documents are apiKey, so the safe set is {0.52.0} union
-# [0.54.1, inf) -- which is not an interval, and a bare ">= 0.52.0" would be a
-# FALSE statement about this repository.
+# THE FLOOR IS CONTIGUOUS, AND THAT IS WHY THERE IS NO EXCEPTION FORM. It used to
+# read `>= 0.52.0 except 0.53.0, 0.54.0` because 0.53.0 and 0.54.0 broke apiKey
+# RBAC and all six of this chart's documents are apiKey. At 0.54.1 the provider
+# derives the apiKey Secret paths itself, so `>= 0.54.1` excludes both broken
+# releases by being above them. An `except` clause now fails the FLOOR_LINE match
+# (and so the "exactly one declaration" rule) rather than being parsed: nothing
+# can again hide a broken release behind an exclusion list. The mechanism is in
+# docs/configuration.md ("Why the floor is 0.54.1").
 FLOOR_LINE = re.compile(
     r"^\*\*Minimum provider version:\*\*\s*`oasgen-provider\s*>=\s*"
-    r"([0-9]+\.[0-9]+\.[0-9]+)((?:\s*except\s*.*)?)`\s*$")
-FLOOR_MIN = (0, 52, 0)
+    r"([0-9]+\.[0-9]+\.[0-9]+)`\s*$")
+FLOOR_MIN = (0, 54, 1)
+_UNSET = object()
 
 
 def _declared_range(readme="README.md"):
-    """(floor, exclusions) read from README's one machine-readable declaration.
+    """The floor read from README's one machine-readable declaration, or None.
 
     ONE SOURCE. verify_provider_floor_declaration validates that line; this
     reads it. A second copy of the floor anywhere else is the defect both are
     there to prevent.
     """
     if not os.path.exists(readme):
-        return None, []
+        return None
     for line in open(readme, encoding="utf-8", errors="replace").read().split("\n"):
         m = FLOOR_LINE.match(line)
-        if not m:
-            continue
-        excl = []
-        raw = (m.group(2) or "").strip()
-        if raw:
-            for part in re.sub(r"^\s*except\s*", "", raw).split(","):
-                v = _ver(part)
-                if v:
-                    excl.append(v)
-        return _ver(m.group(1)), excl
-    return None, []
+        if m:
+            return _ver(m.group(1))
+    return None
 
 
-def _outside_declared_range(text, rng=None):
-    """"" if this version is inside the declared range, else WHY it is not.
+def _outside_declared_range(text, floor=_UNSET):
+    """"" if this version is at or above the declared floor, else WHY not.
 
     An absent declaration returns a REASON, not "". A version cannot be
     pronounced safe by an instrument that is missing, and a screen whose
     instrument has gone must fail differently from one whose subject is clean.
     """
-    floor, excl = rng if rng is not None else _declared_range()
+    if floor is _UNSET:
+        floor = _declared_range()
     if floor is None:
         return ("cannot be checked: README.md carries no machine-readable "
                 "provider-floor declaration, so there is no range to check it "
@@ -864,16 +847,26 @@ def _outside_declared_range(text, rng=None):
         return "is not a plain SemVer triple"
     if v < floor:
         return "is below the declared floor %d.%d.%d (README.md)" % floor
-    if v in excl:
-        return ("is one of the versions README.md's declaration excludes (%s): "
-                "they broke apiKey RBAC and all six of this chart's documents "
-                "are apiKey" % ", ".join("%d.%d.%d" % e for e in excl))
     return ""
 
 
 def _ver(text):
     m = re.fullmatch(r"\s*([0-9]+)\.([0-9]+)\.([0-9]+)\s*", text or "")
     return tuple(int(g) for g in m.groups()) if m else None
+
+
+def _floor_line_rows(text, errors):
+    """The rule set, over TEXT rather than the file, so the self-test can drive it."""
+    lines = text.split("\n")
+    found = [m for l in lines for m in [FLOOR_LINE.match(l)] if m]
+    if len(found) != 1:
+        errors.append("declaration count is %d, not 1" % len(found))
+        return
+    floor = _ver(found[0].group(1))
+    if floor is None:
+        errors.append("floor is not SemVer")
+    elif floor < FLOOR_MIN:
+        errors.append("floor below the minimum")
 
 
 def verify_provider_floor_declaration(errors):
@@ -884,9 +877,10 @@ def verify_provider_floor_declaration(errors):
     if len(found) != 1:
         errors.append(
             "README.md carries %d machine-readable provider-floor declaration(s) "
-            "and must carry exactly one. Zero means the gate below reads nothing "
-            "while a comment says it does; more than one means a reader cannot "
-            "know which is authoritative." % len(found))
+            "and must carry exactly one, in the form `oasgen-provider >= X.Y.Z` "
+            "(an `except` clause is not accepted: the floor is contiguous). Zero "
+            "means the gate reads nothing while a comment says it does; more than "
+            "one means a reader cannot know which is authoritative." % len(found))
         return
 
     n, m = found[0]
@@ -896,95 +890,26 @@ def verify_provider_floor_declaration(errors):
         return
     if floor < FLOOR_MIN:
         errors.append(
-            "README.md:%d: the declared floor %d.%d.%d is BELOW %d.%d.%d. Under "
-            "0.26.1 `krateo.io/connector-verbose` wrote credential HEADERS to pod "
-            "logs in cleartext and this chart's credential IS a header; apiKey "
-            "support itself only arrived in 0.19.0."
+            "README.md:%d: the declared floor %d.%d.%d is BELOW %d.%d.%d. 0.53.0 "
+            "and 0.54.0 cannot read an apiKey Secret and all six of this chart's "
+            "documents are apiKey; 0.52.0 only worked through a cluster-wide "
+            "`secrets` grant 0.53.0 removed. See docs/configuration.md."
             % ((n,) + floor + FLOOR_MIN))
-
-    raw = m.group(2) or ""
-    excl = []
-    if raw.strip():
-        body = re.sub(r"^\s*except\s*", "", raw.strip())
-        for part in body.split(","):
-            v = _ver(part)
-            if v is None:
-                errors.append("README.md:%d: exclusion %r is not a plain SemVer triple."
-                              % (n, part.strip()))
-                continue
-            excl.append(v)
-
-    for v in excl:
-        if v <= floor:
-            errors.append(
-                "README.md:%d: exclusion %d.%d.%d is at or below the floor "
-                "%d.%d.%d, so it excludes nothing the floor had admitted. Either "
-                "the floor or the exclusion is wrong."
-                % ((n,) + v + floor))
-    dupes = {v for v in excl if excl.count(v) > 1}
-    for v in sorted(dupes):
-        errors.append("README.md:%d: exclusion %d.%d.%d appears %d times."
-                      % ((n,) + v + (excl.count(v),)))
-
-    # THE PROSE AND THE DECLARATION MUST AGREE, because the comment above the
-    # declaration says they say the same thing, and two statements of one fact
-    # is how this repo's defects usually arrive.
-    prose = "\n".join(lines)
-    for v in excl:
-        dotted = "%d.%d.%d" % v
-        if dotted not in prose:
-            errors.append(
-                "README.md:%d: the declaration excludes %s and no prose in this "
-                "file mentions it, so a reader is told a different rule than the "
-                "gate enforces." % (n, dotted))
 
     # Self-test: every rule driven, both directions.
     def _rows(text):
         out = []
         _floor_line_rows(text, out)
         return out
-    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.52.0 except 0.53.0, 0.54.0`") == []
-    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.40.0`"), "below the minimum must fail"
-    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.52.0 except 0.52.0`"), \
-        "an exclusion AT the floor must fail"
-    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.52.0 except 0.51.0`"), \
-        "an exclusion BELOW the floor must fail"
-    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.52.0 except 0.53.0, 0.53.0`"), \
-        "a duplicate exclusion must fail"
+    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.54.1`") == []
+    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.54.0`"), "below the minimum must fail"
+    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.52.0`"), "the old floor must fail"
+    assert _rows("**Minimum provider version:** `oasgen-provider >= 0.54.1 except 0.55.0`"), \
+        "an exception clause must fail"
     assert _rows("nothing here"), "a missing declaration must fail, not pass"
     assert FLOOR_LINE.match("**Minimum provider version:** `oasgen-provider >= 1.2.3`")
-    assert FLOOR_LINE.match("**Minimum provider version:** `oasgen-provider >=0.52.0 except 0.53.0`")
-    assert not FLOOR_LINE.match("Minimum provider version: oasgen-provider >= 0.52.0")
-
-
-def _floor_line_rows(text, errors):
-    """The rule set, over TEXT rather than the file, so the self-test can drive it."""
-    lines = text.split("\n")
-    found = [(n + 1, m) for n, l in enumerate(lines) for m in [FLOOR_LINE.match(l)] if m]
-    if len(found) != 1:
-        errors.append("declaration count is %d, not 1" % len(found))
-        return
-    n, m = found[0]
-    floor = _ver(m.group(1))
-    if floor is None:
-        errors.append("floor is not SemVer")
-        return
-    if floor < FLOOR_MIN:
-        errors.append("floor below the minimum")
-    excl = []
-    raw = (m.group(2) or "").strip()
-    if raw:
-        for part in re.sub(r"^\s*except\s*", "", raw).split(","):
-            v = _ver(part)
-            if v is None:
-                errors.append("exclusion not SemVer")
-            else:
-                excl.append(v)
-    for v in excl:
-        if v <= floor:
-            errors.append("exclusion at or below the floor")
-    if len({v for v in excl if excl.count(v) > 1}):
-        errors.append("duplicate exclusion")
+    assert FLOOR_LINE.match("**Minimum provider version:** `oasgen-provider >=0.54.1`")
+    assert not FLOOR_LINE.match("Minimum provider version: oasgen-provider >= 0.54.1")
 
 
 LOCAL_GATE_DOC = os.path.join("hack", "README.md")
@@ -2511,6 +2436,13 @@ def verify_doc_filenames_exist(errors):
             "repo ships it, and citing it by name is the point: it is the "
             "authority that says identifiersMatchPolicy is a per-verb field, "
             "which is what hack/check-restdefinition-shape.py had wrong",
+        "helm/oasgen-provider/assets/rdc/rbac/clusterrole.yaml":
+            "oasgen-provider's rest-dynamic-controller ClusterRole template, "
+            "which lives upstream and is cited at the 0.52.0 and 0.53.0 tags for "
+            "the cluster-wide `secrets` read that 0.53.0 removed -- the reason "
+            "0.52.0 only worked for apiKey and the floor is 0.54.1 (docs/"
+            "configuration.md, 'Why the floor is 0.54.1'). Nothing in this repo "
+            "ships it",
         "nova/api/openstack/compute/server_groups.py":
             "OpenStack Nova's own source at stable/2026.1, cited for the guard "
             "`is_supported(req, '2.13')` that gates project_id and user_id out "

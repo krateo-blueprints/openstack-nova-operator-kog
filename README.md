@@ -22,7 +22,7 @@ turns into a CRD plus controller. The generated kinds are `Instance` (Servers),
 `ComputeQuota`.
 
 Nova authenticates with a Keystone token in `X-Auth-Token`, and the OpenAPI subsets
-declare exactly that as an `apiKey` security scheme. oasgen-provider (**0.52.0, or >= 0.54.1 — not 0.53.0 or 0.54.0**, see
+declare exactly that as an `apiKey` security scheme. oasgen-provider (**>= 0.54.1**, see
 [configuration](./docs/configuration.md)) turns
 it into `spec.authentication.apiKey.{tokenRef,header}` on the generated
 `<Kind>Configuration` CRD, and rest-dynamic-controller sets the header on every
@@ -31,30 +31,26 @@ request path. See [docs/architecture.md](docs/architecture.md).
 
 <!-- THE MACHINE-READABLE FORM OF THIS REPOSITORY'S oasgen-provider FLOOR.
      Read by verify_provider_floor_declaration in scripts/validate.py, which
-     requires exactly ONE such declaration and refuses a floor below 0.52.0, an
-     exclusion at or below the floor, or a duplicate exclusion -- and also
-     refuses an exclusion no prose in this file mentions, since the paragraph
-     below is meant to say the same thing in words.
+     requires exactly ONE such declaration, in the plain form `>= X.Y.Z`, and
+     refuses a floor below 0.54.1. An `except` clause is not accepted: the floor
+     is contiguous.
 
-     THIS LINE NAMED A SCREEN THAT WAS NEVER IN THIS REPOSITORY until
-     2026-11-18: hack/validate-findby-identifiers.py, which was going to arrive
-     as a copy from another repository. So this declaration had NO READER while
-     a comment said it had one -- the same defect this repo found in its own CI
-     description, where README and docs/release.md both claimed a shellcheck
-     step that `grep -ri shellcheck .github/` could not find. The four rules are
-     now implemented here, from the specification this comment already gave.
+     WHY 0.54.1 AND NOT 0.52.0. All six of this chart's documents are apiKey.
+       - 0.53.0 and 0.54.0 are BROKEN for apiKey: the provider's per-Secret RBAC
+         (internal/tools/deploy/authsecretrbac.go) only knew basic.usernameRef,
+         basic.passwordRef and bearer.tokenRef, and 0.53.0 removed the
+         cluster-wide `secrets` read that had been covering the gap.
+       - 0.52.0 worked ONLY because that cluster-wide read was still there. It
+         was never correct on its own.
+       - 0.54.1 is the first release that derives the apiKey paths itself, so
+         every version at or above it reads the Secret through a properly scoped
+         Role and needs no cluster-wide grant.
+     So `>= 0.54.1` excludes 0.53.0 and 0.54.0 by being above them, and the old
+     `>= 0.52.0 except 0.53.0, 0.54.0` form is retired. These readings are from
+     upstream SOURCE at those tags, with the quoted lines and the two bounded
+     gaps, in docs/configuration.md ("Why the floor is 0.54.1"). -->
 
-     THE EXCEPTIONS ARE NOT A PREFERENCE. 0.53.0 and 0.54.0 broke apiKey RBAC, and
-     all six of this chart's documents are apiKey -- so a bare ">= 0.52.0" would be
-     a FALSE statement about this repository. The prose above says the same thing in
-     words; this says it in a form a gate can parse.
-
-     AND THE EXCLUSION LIST IS COMPLETE, not merely complete-for-now: the only
-     oasgen-provider releases in [0.52.0, 0.54.1] are 0.52.0, 0.53.0, 0.54.0 and
-     0.54.1, and no new version can ever appear between existing ones. So this
-     window is closed and the list cannot rot. -->
-
-**Minimum provider version:** `oasgen-provider >= 0.52.0 except 0.53.0, 0.54.0`
+**Minimum provider version:** `oasgen-provider >= 0.54.1`
 
 ## Install
 
@@ -94,13 +90,16 @@ helm upgrade --install oasgen-provider \
 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
 > oasgen-provider appVersion `0.10.0`, which predates `apiKey` support and will
-> reject this chart's security scheme. `apiKey` arrived in **0.19.0**, but pin
-> **0.52.0**. Three independent reasons, the highest governing: below **0.26.1**
+> reject this chart's security scheme. `apiKey` arrived in **0.19.0**, but use
+> **0.54.1 or later**. Four independent reasons, the highest governing: below **0.26.1**
 > the verbose request dump wrote credential headers to pod logs in cleartext and
 > `X-Auth-Token` is a credential header; below **0.50.0** a credentialed
-> request's destination host was never validated; and below **0.52.0** this
+> request's destination host was never validated; below **0.52.0** this
 > chart's `ComputeQuota` generates three verbs that read a spec property the
-> generator deleted (oasgen-provider#419).
+> generator deleted (oasgen-provider#419); and below **0.54.1** the provider
+> cannot read an apiKey Secret except through a cluster-wide `secrets` grant that
+> 0.53.0 removed, so every kind this chart ships fails to reconcile on 0.53.0 and
+> 0.54.0 ([configuration](./docs/configuration.md#why-the-floor-is-0541)).
 
 
 Then install this chart, supplying the upstream Nova endpoint (required — the chart
@@ -184,7 +183,7 @@ Install steps, the provider/secret matrix and the example questions are in
 [kagent/README.md](kagent/README.md) — verified against kagent v0.9.6.
 
 > [!NOTE]
-> The Agent's own text states an `oasgen-provider` version (`0.52.0, or >= 0.54.1` today).
+> The Agent's own text states an `oasgen-provider` version (`>= 0.54.1` today).
 > `scripts/validate.py` screens that it never drops **below the 0.26.1 hard
 > security floor** — that screen exists *because* this file once advised
 > `>= 0.20.0` — but it does **not** tie the number to the chart's current pin.

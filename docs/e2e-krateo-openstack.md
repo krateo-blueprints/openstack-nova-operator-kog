@@ -94,7 +94,7 @@ kubectl delete Instance CR ─▶ rest-dynamic-controller ─▶ Nova ─▶ VM 
 > release `0.3.673` pins, so they no longer downgrade a platform cluster. What
 > they *can* still downgrade is a cluster running something **newer than
 > `0.74.0`**, and that case is exactly as silent. This chart needs a provider
-> **at or above** `0.52.0`, not one at exactly `0.52.0`, so an existing newer
+> **at or above** `0.54.1`, not one at exactly `0.54.1`, so an existing newer
 > provider is already correct. The one-command preflight, the measured list and
 > the one thing about it that has NOT been measured are in
 > [configuration](./configuration.md#installing-this-pin-onto-a-cluster-that-already-has-a-provider).
@@ -103,7 +103,7 @@ kubectl delete Instance CR ─▶ rest-dynamic-controller ─▶ Nova ─▶ VM 
 > **Use the OCI charts, not `charts.krateo.io`.** That repo still serves
 > oasgen-provider appVersion `0.10.0`, which predates `apiKey` support and will
 > reject this chart's security scheme. `apiKey` arrived in **0.19.0**, but the
-> floor is **0.52.0** and the commands above install the platform's `0.74.0` -
+> floor is **0.54.1** and the commands above install the platform's `0.74.0` -
 > see the security note in [configuration](./configuration.md).
 
 - `kubectl` pointed at the cluster, plus the OpenStack CLI (this guide runs
