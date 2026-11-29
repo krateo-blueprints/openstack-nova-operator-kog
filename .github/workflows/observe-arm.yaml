@@ -24,9 +24,9 @@ on:
   workflow_dispatch:
     inputs:
       oasgen:
-        description: "oasgen-provider version. >= 0.69.0 for NoIdentifierRecorded; 0.74.0 is the installer's pin."
+        description: "oasgen-provider version. >= 0.69.0 for NoIdentifierRecorded; 0.98.0 is the installer's pin."
         required: false
-        default: "0.74.0"
+        default: "0.98.0"
       window:
         description: "Seconds per observation window. Must exceed the controller's resyncInterval (180s at 0.52.0)."
         required: false
