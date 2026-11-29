@@ -121,6 +121,22 @@ def gate_problems(script):
     return out
 
 
+def precondition_problems(script):
+    """Run the ref-precondition step's shell in an empty directory and in one holding the script."""
+    out = []
+    with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as full:
+        os.makedirs(os.path.join(full, "hack"))
+        open(os.path.join(full, "hack", "release-version.sh"), "w").write("#!/bin/bash\n")
+        r = subprocess.run(["bash", "-c", script], cwd=empty, capture_output=True, text=True)
+        if r.returncode != 1 or "predates the pre-release channel" not in r.stdout + r.stderr:
+            out.append("the ref precondition does not refuse a ref without hack/release-version.sh with its message "
+                       "(rc %d, not the 127 of the bare failure)" % r.returncode)
+        r = subprocess.run(["bash", "-c", script], cwd=full, capture_output=True, text=True)
+        if r.returncode != 0:
+            out.append("the ref precondition refuses a ref that has hack/release-version.sh (rc %d)" % r.returncode)
+    return out
+
+
 def workflow_problems(text):
     """Every reason prerelease.yaml (as text) breaks parts 1 and 2. Empty: it holds."""
     out = []
@@ -165,6 +181,14 @@ def workflow_problems(text):
     derive = [i for i, r in enumerate(runs) if "hack/release-version.sh derive" in r]
     checks = [i for i, r in enumerate(runs) if "hack/release-version.sh check prerelease" in r]
     pushes = [i for i, r in enumerate(runs) if PUSH_CALL in r]
+    pre = [i for i, r in enumerate(runs) if "predates the pre-release channel" in r]
+    if not pre:
+        out.append("never refuses a ref without the channel scripts with a message (it would die with exit 127)")
+    else:
+        if derive and min(pre) > min(derive):
+            out.append("requires the channel scripts after it has already run them")
+        for i in pre:
+            out.extend(precondition_problems(runs[i]))
     if not derive:
         out.append("never derives its version with hack/release-version.sh derive")
     if not pushes:
@@ -382,6 +406,12 @@ MUTATE = [
     ("no shape check before push",
      '          bash hack/release-version.sh check prerelease "${VERSION}"\n          # DERIVED',
      "          # DERIVED"),
+    ("no ref precondition", "      - name: Require the channel scripts in this ref\n        run: |\n          set -euo pipefail\n          if [ ! -f hack/release-version.sh ]; then\n",
+     "      - name: Require the channel scripts in this ref\n        run: |\n          set -euo pipefail\n          if false; then\n"),
+    ("the ref precondition deleted", "predates the pre-release channel", "has a problem"),
+    ("a ref precondition that checks the wrong file", "if [ ! -f hack/release-version.sh ]; then", "if [ ! -f hack/release-version.sh.bak ]; then"),
+    ("a ref precondition after derive", "      - name: Require the channel scripts in this ref\n",
+     "      - name: Derive after\n        run: echo bash hack/release-version.sh derive\n      - name: Require the channel scripts in this ref\n"),
     ("no stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml', "true"),
     ("no CompositionDefinition stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml',
      'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml'),
