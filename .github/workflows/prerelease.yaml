@@ -125,9 +125,11 @@ jobs:
           name=openstack-nova-operator-kog
           mkdir -p pkg dist
           sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml
-          if grep -q CHART_VERSION chart/Chart.yaml chart/compositiondefinition.yaml \
-            || grep -q SOURCE_REF chart/Chart.yaml chart/compositiondefinition.yaml; then
-            echo "::error::a version placeholder survived stamping chart/Chart.yaml and chart/compositiondefinition.yaml"; exit 1
+          if grep -q CHART_VERSION chart/Chart.yaml chart/compositiondefinition.yaml; then
+            echo "::error::CHART_VERSION survived stamping chart/Chart.yaml and chart/compositiondefinition.yaml"; exit 1
+          fi
+          if grep -q SOURCE_REF chart/Chart.yaml chart/compositiondefinition.yaml; then
+            echo "::error::SOURCE_REF survived stamping chart/Chart.yaml and chart/compositiondefinition.yaml"; exit 1
           fi
           grep -qxF "version: ${VERSION}" chart/Chart.yaml && grep -qxF "appVersion: ${VERSION}" chart/Chart.yaml \
             || { echo "::error::chart/Chart.yaml was not stamped with ${VERSION} (version and appVersion)"; exit 1; }
@@ -138,6 +140,12 @@ jobs:
           tar -tzf "pkg/${name}-${VERSION}.tgz" > pkg/members.txt
           grep -qx "${name}/compositiondefinition.yaml" pkg/members.txt \
             || { echo "::error::the package does not carry its CompositionDefinition"; exit 1; }
+          # THE ARTIFACT NAME DIVERGES FROM THE RELEASE PATH ON PURPOSE. release.yaml's assets job names a single
+          # CompositionDefinition the bare `compositiondefinition.yaml`; this artifact must be
+          # `compositiondefinition-<chart name>.yaml`, because the live-test harness globs the artifact for that
+          # form and stops with "no CD" on the bare one. Two consumers, two conventions: do not unify them. The
+          # source is chart/compositiondefinition.yaml, already inside the chart, so it is copied OUT and never
+          # copied in or removed (removing it would delete the real file).
           cp chart/compositiondefinition.yaml "dist/compositiondefinition-${name}.yaml"
           bash "${CHART_PUSH}" "pkg/${name}-${VERSION}.tgz" "${OCI_REPO}"
           echo "pushed ${OCI_REPO}/${name}:${VERSION}"

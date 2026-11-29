@@ -335,7 +335,7 @@ MUTATE = [
     ("no SOURCE_REF stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml',
      'sed -i "s/CHART_VERSION/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml'),
     ("no survivor assertion on the stamped chart", "if grep -q CHART_VERSION chart/Chart.yaml", "if grep -q NEVERPRESENT chart/Chart.yaml"),
-    ("no SOURCE_REF survivor assertion", "|| grep -q SOURCE_REF chart/Chart.yaml", "|| grep -q NEVERPRESENT chart/Chart.yaml"),
+    ("no SOURCE_REF survivor assertion", "if grep -q SOURCE_REF chart/Chart.yaml", "if grep -q NEVERPRESENT chart/Chart.yaml"),
     ("no example restamp", 'sed -E "s#composition\\.krateo\\.io/<APIVERSION>#${SERVED}#" "$f" > "dist/examples/$(basename "$f")"\n',
      'cp "$f" "dist/examples/$(basename "$f")"\n'),
     ("no example survivor assertion", "if grep -q '<APIVERSION>'", "if grep -q '<NEVERPRESENT>'"),
