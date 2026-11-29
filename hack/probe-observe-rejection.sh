@@ -1642,14 +1642,55 @@ measure_648() {
     T1=$(first_msec ok GET)
     T2_RAW=$(ready_at probe-okid)
     Y648_DT=$(awk -v a="$T0" -v b="$T1" 'BEGIN { printf "%.1f", b - a }')
-    # HALF THE RESYNC IS THE DISCRIMINATOR, not a fixed 180. A prompt observe
-    # lands in seconds; a resync-driven one lands at ~RESYNC. Half the interval
-    # separates them with room on both sides, and it moves if the interval does.
+    # HALF THE RESYNC IS THE THRESHOLD, not a fixed 180, and what it can support is
+    # one-sided: a gap AT OR ABOVE half a resync is real evidence that no observe came
+    # sooner (the `bad` branch). A gap BELOW it says only that the observe came in under
+    # half a resync. It does NOT say why, and it cannot identify the create-scheduled
+    # re-observe (the hint) at any version.
+    #
+    # IT IS A COIN FLIP BY CONSTRUCTION. With no hint, a create lands at a random phase
+    # of the resync cycle, so the create-to-next-observe gap is spread across the cycle,
+    # and a threshold at RESYNC/2 (a 180 s cycle, a 90 s threshold) sits INSIDE the bulk
+    # of that distribution wherever its tail goes. THE EXACT MISCLASSIFICATION RATE IS
+    # UNKNOWN: a uniform [0, RESYNC] draw is the IDEAL case (every resync tick producing
+    # an immediate observe), and the real distribution is that draw convolved with queue
+    # and retry delay, shifted right with a tail past one full resync, so a 90 s
+    # threshold misclassifies LESS than a naive half. The threshold is condemned
+    # regardless, because it is a property of the SHAPE (a cut inside the null's bulk),
+    # so tuning the value does not fix it.
+    #
+    # The 44.2 s of run 46237175507 (oasgen 0.98.0, on mocks) is an ordinary draw of that
+    # kind, e.g. a create landing 136 s into a 180 s cycle; the phase was not recorded,
+    # so that is what the model says, not something measured. A peer's real-Nova fleet at
+    # 0.98.0 (69/138/156/179/227 s; 69 s passes our 90 s threshold) is that distribution,
+    # which is why no single number characterises pre-hint behaviour. 227 s IS STILL
+    # UNEXPLAINED: it is outside a uniform [0, 180] draw's support entirely and 179 s
+    # sits on the boundary. A CANDIDATE, explicitly not the explanation:
+    # MAX_ERROR_RETRY_INTERVAL defaults to 90 s (oasgen main.go:190), so an errored
+    # observe retried after a ~137 s phase offset gives 137 + 90 = 227 exactly. That is a
+    # mechanism that predicts the number, which proves nothing; what would settle it is a
+    # log for that window showing whether an observe errored.
+    #
+    # The hint, `RecheckWhenWaiting = 15 * time.Second`
+    # (oasgen-provider go/rest-dynamic-controller/internal/controllers/recheck.go:30), is
+    # ABSENT below oasgen 0.99.0 (absent at 0.74.0 and 0.98.0, present from 0.99.0), so
+    # at any version this repo's floor permits a sub-threshold gap has some OTHER
+    # cause. 15 s is the ONLY number that separates the populations: a resync-driven
+    # observe is anywhere in [0, 180] and overlaps everything below 180 s except near 15
+    # (0.99.0 measured 15.00/15.00/15.08/15.35/15.48 s, the peer's). A discriminator that
+    # works compares the gap against 15 s directly, as the peer's and ironic's
+    # instruments do. THIS ROW DOES NOT DO THAT AND IS NOT GOING TO. The hint's trigger,
+    # from the peer's read of recheck.go:63, is `pathCreateRequested` (a create issued
+    # on that pass), which this arm's finalizer and identifier paths never do; that is
+    # relayed, not read here.
     Y648_HALF=$(( RESYNC / 2 ))
     if awk -v d="$Y648_DT" -v h="$Y648_HALF" 'BEGIN { exit !(d < h) }'; then
-      ARM_648="prompt-observe"
-      ok "#648 = PROMPT. t1-t0 = ${Y648_DT}s, under half the ${RESYNC}s resync
-      interval, so the create scheduled its own observe at this version."
+      ARM_648="under-half-resync"
+      ok "#648 = UNDER HALF THE RESYNC. t1-t0 = ${Y648_DT}s, under half the ${RESYNC}s
+      resync interval. That is all this row measured: it does not say why, and it
+      is NOT evidence that the create scheduled its own observe (that hint,
+      recheck.go in oasgen-provider, does not exist below 0.99.0; see the comment
+      above this branch)."
     else
       ARM_648="waits-for-resync"
       bad "#648 = LIVE. t1-t0 = ${Y648_DT}s against a ${RESYNC}s resync interval,
