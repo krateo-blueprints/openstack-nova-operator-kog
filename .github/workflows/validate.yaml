@@ -149,6 +149,17 @@ jobs:
       - name: Shared-preflight harness, offline arms (--self-test)
         run: python3 hack/validate-shared-preflight.py --self-test
 
+      # A PRE-RELEASE MUST NOT BE ABLE TO PUBLISH A RELEASE, and "it cannot" is only a claim until something tries.
+      # prerelease.yaml (dispatch-only; `contents: read` + `packages: write`; no reusable workflow; no secret but
+      # GITHUB_TOKEN; no tag, release or index write) is the one workflow here that pushes a chart without a tag. This
+      # step reads it, runs hack/release-version.sh against a table of versions and a throwaway git repository, and then
+      # MUTATES prerelease.yaml and release-version.sh -- a widened permission, a push trigger, a gh release, a tag, a
+      # dropped stamp, a loosened version pattern -- requiring every mutation to be caught. A mutation that is not caught
+      # fails the step, so a safety property cannot lapse without this going red. The throwaway
+      # repository is its own, so this needs no history of ours.
+      - name: Pre-release channel cannot publish a release (hack/validate-prerelease-channel.py)
+        run: python3 hack/validate-prerelease-channel.py
+
       - name: The shared release-preflight still refuses what we retired
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
