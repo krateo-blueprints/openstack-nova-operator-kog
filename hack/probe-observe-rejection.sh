@@ -1649,21 +1649,27 @@ measure_648() {
     # re-observe (the hint) at any version.
     #
     # IT IS A COIN FLIP BY CONSTRUCTION. With no hint, a create lands at a random phase
-    # of the resync cycle, so the create-to-next-observe gap is a draw over roughly
-    # [0, RESYNC]. A threshold at RESYNC/2 (a 180 s cycle, a 90 s threshold) therefore
-    # classifies HALF of all resync-driven observes as "under half", a 50% false-
-    # positive rate on exactly the data it is pointed at. That is a property of the
-    # SHAPE, so tuning the threshold does not fix it.
+    # of the resync cycle, so the create-to-next-observe gap is spread across the cycle,
+    # and a threshold at RESYNC/2 (a 180 s cycle, a 90 s threshold) sits INSIDE the bulk
+    # of that distribution wherever its tail goes. THE EXACT MISCLASSIFICATION RATE IS
+    # UNKNOWN: a uniform [0, RESYNC] draw is the IDEAL case (every resync tick producing
+    # an immediate observe), and the real distribution is that draw convolved with queue
+    # and retry delay, shifted right with a tail past one full resync, so a 90 s
+    # threshold misclassifies LESS than a naive half. The threshold is condemned
+    # regardless, because it is a property of the SHAPE (a cut inside the null's bulk),
+    # so tuning the value does not fix it.
     #
     # The 44.2 s of run 46237175507 (oasgen 0.98.0, on mocks) is an ordinary draw of that
     # kind, e.g. a create landing 136 s into a 180 s cycle; the phase was not recorded,
     # so that is what the model says, not something measured. A peer's real-Nova fleet at
     # 0.98.0 (69/138/156/179/227 s; 69 s passes our 90 s threshold) is that distribution,
-    # which is why no single number characterises pre-hint behaviour. CAVEAT, unresolved:
-    # 227 s does not fit a uniform [0, 180] draw, so the model is enough to condemn the
-    # threshold but is not a complete account of the pre-hint distribution: approximately
-    # uniform over the cycle, with at least one sample above the interval that it does
-    # not explain.
+    # which is why no single number characterises pre-hint behaviour. 227 s IS STILL
+    # UNEXPLAINED: it is outside a uniform [0, 180] draw's support entirely and 179 s
+    # sits on the boundary. A CANDIDATE, explicitly not the explanation:
+    # MAX_ERROR_RETRY_INTERVAL defaults to 90 s (oasgen main.go:190), so an errored
+    # observe retried after a ~137 s phase offset gives 137 + 90 = 227 exactly. That is a
+    # mechanism that predicts the number, which proves nothing; what would settle it is a
+    # log for that window showing whether an observe errored.
     #
     # The hint, `RecheckWhenWaiting = 15 * time.Second`
     # (oasgen-provider go/rest-dynamic-controller/internal/controllers/recheck.go:30), is
