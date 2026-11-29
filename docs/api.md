@@ -232,10 +232,27 @@ Substitute the value you read back:
 > `.yaml`, `.yml`, `.sh`, `.py` and `.json` returns **no matches**, with controls
 > that must match — `status.server` and `ComputeFlavor` both found. The
 > composition status fields this repo does gate on are `status.resource`,
-> `status.apiVersion`, `status.kind`, `status.server`, `status.generatorBuild`,
-> `status.conditions` and `status.observedGeneration`. A runbook reading a
+> `status.apiVersion`, `status.kind`, `status.server`, `status.generatorBuild`
+> and `status.conditions`. A runbook reading a
 > dropped field fails in the reassuring direction — empty reads as "not
 > reconciled yet" — which is why this is asserted and not assumed.
+>
+> **`status.observedGeneration` is deliberately NOT in that list, and must not be added
+> as a readiness gate.** This repo does not gate on it: measured on `main`, whole-tree,
+> the string appears only in `docs/api.md`, `docs/configuration.md`, `docs/release.md`
+> and one comment in `hack/probe-590-restart.sh` -- no workflow, no chart template, no
+> script -- while the two controls (`generatorBuild`, `status.server`) do appear in
+> workflows and templates (issue #309). More importantly, **nothing writes it.** The field
+> is in the generated schema from `0.53.0` (the plumbing bump v1.14.2 -> v1.27.0) but is
+> schema-only, so a gate such as `.status.observedGeneration == .metadata.generation`
+> compares against an absent field: no error, silently never equal, never fires, and
+> nothing says why. Same class as a declared field the vendor omits.
+>
+> *Attribution:* the local grep is measured here. The upstream half is **peer-reported
+> by the oasgen-provider maintainers, not measured here**: `SetObservedGeneration` in
+> `unstructured-runtime` v1.36.0 (`statusprojection.go:176-181`) has no caller but its
+> own test, nothing imports that package, and RDC lists the field in a
+> protect-from-clobber list (`helpers.go:225`) as "runtime-managed" while nothing sets it.
 >
 > Note the registry path: a first probe of the dead org — the same name
 > with the hyphen removed — answered with 118 tags topping out at `1.0.1` and no

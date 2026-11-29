@@ -103,17 +103,17 @@ mechanism, from upstream source, is in
 > | `0.70.0` – `0.73.0` | — | — | **NOT MEASURED — UNKNOWN** |
 > | `0.74.0` | **yes** (3 mentions) | removed | fixed — **the installer's pin when this chart's docs were aligned; it now pins `0.98.0`** |
 > | `0.75.0` – `0.79.0` | — | — | **NOT MEASURED — UNKNOWN** |
-> | `0.80.0` | **yes** (3 mentions) | removed | fixed — **and what dp303 installed as of 2026-11-21** |
+> | `0.80.0` | **yes** (3 mentions, 17284 B) | removed | fixed — **and what dp303 installed as of 2026-11-21** |
 > | `0.81.0` – `0.83.x` | — | — | **NOT MEASURED — UNKNOWN** (the `0.83.0-rc` tags no longer exist) |
-> | `0.84.0` | **yes** (3 mentions) | removed | fixed |
-> | `0.85.0` | **yes** (3 mentions) | removed | fixed — **RETRACTED, creates no controllers** |
-> | `0.85.1` | **yes** (3 mentions) | removed | fixed — **RETRACTED, creates no controllers** |
+> | `0.84.0` | **yes** (3 mentions, 17284 B) | removed | fixed |
+> | `0.85.0` | **yes** (3 mentions, 17284 B) | removed | fixed — **RETRACTED, creates no controllers** |
+> | `0.85.1` | **yes** (3 mentions, 17284 B) | removed | fixed — **RETRACTED, creates no controllers** |
 > | `0.86.0` – `0.97.0` | — | — | **NOT MEASURED — UNKNOWN** |
-> | `0.98.0` | **yes** (3 mentions, 17276 B) | removed | fixed — **the installer's pin as of 2026-11-29; measured here by run `46264433049`** |
-> | `0.99.0` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46236709883` |
-> | `1.0.0` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46264433049`; **not a compatibility statement (below)** |
-> | `1.0.1` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46264433049` |
-> | `1.1.0` | **yes** (3 mentions, **19828 B**) | removed | fixed — measured here by run `46264433049`; **the consumer file grew 2552 bytes, see below** |
+> | `0.98.0` | **yes** (3 mentions, 17284 B) | removed | fixed — **the installer's pin as of 2026-11-29; measured here by run `46264433049`** |
+> | `0.99.0` | **yes** (3 mentions, 17284 B) | removed | fixed — measured here by run `46236709883` |
+> | `1.0.0` | **yes** (3 mentions, 17284 B) | removed | fixed — measured here by run `46264433049`; **not a compatibility statement (below)** |
+> | `1.0.1` | **yes** (3 mentions, 17284 B) | removed | fixed — measured here by run `46264433049` |
+> | `1.1.0` | **yes** (3 mentions, **19836 B**) | removed | fixed — measured here by run `46264433049`; **the consumer file grew 2552 bytes, see below** |
 >
 > **HOW TO READ THE TABLE: every row is either MEASURED or UNKNOWN, and a gap is not a pass.**
 > Safety here is **not monotonic** — `0.53.0` and `0.54.0` are broken while `0.52.0` and
@@ -131,15 +131,26 @@ mechanism, from upstream source, is in
 > **`>= 0.54.1`** (it was `>= 0.52.0 except 0.53.0, 0.54.0` when these rows were added). A `1.1.0` row is a reading,
 > not a recommendation to run `1.1.0`.
 >
-> **`1.1.0`'s CONSUMER FILE GREW 2552 BYTES (17276 → 19828) AND THE MEASURE STILL PASSES.**
+> **`1.1.0`'s CONSUMER FILE GREW 2552 BYTES (17284 → 19836) AND THE MEASURE STILL PASSES.**
 > That is not a defect: the instrument counts apiKey mentions and 3 is 3. It does mean
 > `authsecretrbac.go` changed substantially at `1.1.0`, and this check would not have noticed a
 > change that broke something it does not look at. The check is deliberately narrow (the
 > same principle as asserting `types.go`'s tag set and not its sha), so a row here must never
 > read as "nothing changed". Runs `46236709883` (`0.99.0`) and `46264433049`
 > (`0.98.0`, `1.0.0`, `1.0.1`, `1.1.0`) both held their controls: `0.54.0` read 0 mentions
-> at 16010 B (BROKEN) and `0.74.0` read 3 at 17276 B, with the deriver absent at `0.54.0`
+> at 16018 B (BROKEN) and `0.74.0` read 3 at 17284 B, with the deriver absent at `0.54.0`
 > and present at `0.74.0`, and `types.go`'s tag set matched at every version.
+>
+> **THE BYTE FIGURES IN THIS TABLE WERE REPLACED ON 2026-11-29, AND OLD AND NEW ARE NOT
+> COMPARABLE.** `hack/measure-apikey-grant.py` recorded `len()` of a decoded string — a
+> *character* count — while the figures were published as bytes (`B`). The measured file
+> contains 4 em-dashes, so the 2026-11-21 figures read exactly 8 low. The script was fixed
+> (PR #310) and the figures here are now real byte counts, matching GitHub's own blob size,
+> from run `46300028142` (17 versions, both controls held). Anyone diffing a historical
+> figure against one of these sees a jump that is an **instrument change, not a code
+> change**: `0.98.0` through `1.0.1` read 17276 before and 17284 now with the files
+> unchanged. `0.80.0`, `0.84.0`, `0.85.0` and `0.85.1` had no recorded size at all and now
+> have one. Full old-to-new mapping: issue #309.
 >
 > **THE READING NOW COVERS THREE FILES.** `authsecretrbac.go` only *consumes* the
 > auth-secret paths. The list is *derived* in `oas2jsonschema/auth_secret_refs.go`
@@ -153,8 +164,8 @@ mechanism, from upstream source, is in
 > `gh`'s exit code **and** a `^package ` line:
 >
 > ```
-> authsecretrbac.go     0.54.0  16010 bytes, 0 apiKey mentions
->                       0.74.0, 0.98.0, 1.0.0  17276 bytes, 3 mentions (identical)
+> authsecretrbac.go     0.54.0  16018 bytes, 0 apiKey mentions
+>                       0.74.0, 0.98.0, 1.0.0  17284 bytes, 3 mentions (identical)
 > auth_secret_refs.go   0.54.0  ABSENT (HTTP 404)
 >                       0.74.0, 0.98.0, 1.0.0  3714 bytes, sha256 d904185f55f0,
 >                       7 apiKey occurrences (6 lines), 1 SecretKeySelector (identical)
@@ -261,7 +272,10 @@ mechanism, from upstream source, is in
 >
 > each read with a BYTE-COUNT CONTROL, because "0 mentions" and "the file was
 > not read" are the same number: 13138/16017/16017/16866 bytes at the four
-> older tags, 17271/17271/17283/17283 at the four newer ones. And the
+> older tags, 17271/17271/17283/17283 at the four newer ones. (As read on
+> 2026-11-18; **not** byte counts -- each is exactly 1 below the real size, see the
+> 2026-11-29 note under the instrument paragraph below, which has the byte values:
+> 13139/16018/16018/16867 and 17272/17272/17284/17284.) And the
 > instrument is DISCRIMINATING, not merely consistent -- the same code path
 > returns 0 at 0.52.0, 0.53.0 and 0.54.0 with healthy byte counts, so a 3 is a
 > fact about the file and not about the reader (measured 2026-11-18).
@@ -441,6 +455,22 @@ mechanism, from upstream source, is in
 > files. The `apiKey` counts, which is what the verdict rests on, agree exactly.
 > Recorded rather than smoothed over, because the next person to re-measure will
 > get one of these two numbers and should know the other is not a contradiction.
+>
+> **RESOLVED AS AN OFFSET, 2026-11-29 -- AND NOT RESOLVED AS A CAUSE.** Re-measured with
+> the byte-counting script (run `46300028142`), both generations reconcile to the real
+> size. The **2026-11-18 readings are the byte count minus exactly 1**, at all eight
+> versions measured then (17284 read 17283, 16018 read 16017, 13139 read 13138). The
+> **2026-11-21 readings are the byte count minus 8**: character counts, short by the 4
+> em-dashes in the file. The "7 lower" above is those two offsets subtracting (8 - 1).
+> Both offsets are MEASURED. The **cause of the -1 is NOT known**: how the 2026-11-18
+> figures were produced was not recorded. A trailing-newline strip (`$(...)` strips
+> them, and the file ends `\n}\n`) would produce it, but that is an **unverified
+> hypothesis** and is deliberately not stated as the cause -- a wrong figure with a
+> plausible explanation attached stops the next person checking. A uniform -1 across
+> eight independent readings is also what justifies pairing the old bare figure list to
+> versions by position: a mispairing would not give a constant. The 2026-11-18 and
+> 2026-11-21 numbers above are left as read, being true records of what each
+> instrument reported.
 >
 > **`0.54.1` or later is a claim about a set, so every new tag gets measured.**
 > `0.60.0`, `0.69.0` and `0.74.0` were added on 2026-11-18 for a specific
