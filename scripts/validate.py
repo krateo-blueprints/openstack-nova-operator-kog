@@ -29,11 +29,14 @@ import yaml
 # past version ON PURPOSE, and rewriting them would destroy the record. The
 # published articles additionally carry a superseded banner at the top, so a
 # reader is told at the point of reading rather than having to notice a date.
+#
+# docs/release.md WAS LISTED HERE AND IS NOT: it is a live runbook, not a record,
+# and un-exempting it changed no screen's result (measured 2026-11-29), so the
+# entry was not load-bearing and only hid future drift in a document readers act on.
 HISTORICAL_DOCS = (
     "docs/medium-article.md",
     "docs/medium-openstack-compute-operator.md",
     "docs/log.md",
-    "docs/release.md",
 )
 
 
@@ -42,6 +45,32 @@ def _docs():
         if f.startswith(".git" + os.sep) or os.sep + "charts" + os.sep in f:
             continue
         yield f
+
+
+def _logical_lines(lines):
+    """[(first_line_number, text)] with backslash-continued lines joined.
+
+    Shell commands in docs are wrapped with a trailing backslash, so a screen
+    that reads one PHYSICAL line at a time cannot see a command whose two halves
+    sit on different lines. Measured 2026-11-29: `helm install nova` then
+    `./chart` on the next line passed the unstampable-install screen, and a
+    `--version` on a continuation line passed the documented-chart-version one.
+    The join is a single space; the reported line is where the command starts.
+    """
+    out, buf, start = [], [], None
+    for n, line in enumerate(lines, 1):
+        if start is None:
+            start = n
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            buf.append(stripped[:-1])
+            continue
+        buf.append(line)
+        out.append((start, " ".join(b.strip() for b in buf)))
+        buf, start = [], None
+    if buf:
+        out.append((start, " ".join(b.strip() for b in buf)))
+    return out
 
 
 def verify_composition_apiversion(errors):
@@ -64,6 +93,15 @@ def verify_composition_apiversion(errors):
             -o jsonpath='{.status.apiVersion}'
         kubectl get compositiondefinition <name> -n <ns> \\
             -o jsonpath='{.status.resource}'    # the plural
+
+
+    SCOPE, measured 2026-11-29: Markdown and YAML outside `charts/` only. A
+    literal inside a hack/*.sh heredoc or a .json file is not swept by THIS
+    screen (an unrelated screen happened to fail on the file I injected, so I
+    do not claim either way for a script already wired into CI). docs/release.md
+    WAS exempted through HISTORICAL_DOCS although it is a live runbook; the
+    exemption was removed the same day -- un-exempting it changed no screen's
+    result, i.e. it was not load-bearing.
     """
     pat = re.compile(r"composition\.krateo\.io/v[0-9A-Za-z]")
     assert pat.search("apiVersion: composition.krateo.io/v1alpha1")
@@ -1499,6 +1537,14 @@ def verify_cr_apiversion_consistency(errors):
     catches it in seconds without a cluster. It cannot catch a UNIFORMLY wrong
     value -- the original defect was uniform -- and that is precisely what the
     smoke comparison is for. Stating the limit rather than implying coverage.
+
+
+    MORE LIMITS, measured 2026-11-29 and NOT changed: an `apiVersion` written
+    with quotes (`apiVersion: "nova.openstack.krateo.io/v9"`) is not matched by
+    the line regex and is skipped silently, and `examples/**/*.yml` is not in
+    the glob. UNVERIFIED: that the smoke backstop named above covers a uniformly
+    wrong value -- the claim is the one this docstring already made, and
+    hack/assert-sample-gvks.py was not read when this note was written.
     """
     group = "nova.openstack.krateo.io"
     api_re = re.compile(r"apiVersion:\s*(" + re.escape(group) + r"/[\w.-]+)")
@@ -2229,28 +2275,59 @@ def verify_no_unstampable_install(errors):
 
     So: if this screen trips on correct prose, rephrase the prose. Do not widen
     the exemption.
+
+
+    UPDATED 2026-11-29 after injection. Two spellings of the same defect PASSED:
+    the target on a continuation line (`helm install nova`, a trailing backslash, then `./chart`), and
+    `helm install nova chart/` with no dot. The screen now joins backslash-
+    continued lines before matching and matches the target as a TOKEN (`./chart`,
+    `chart`, `chart/`, `$PWD/chart`), with arms for both spellings and for the
+    correct lines that must not fire (`charts/...`, `-f chart/ci/...`). Still
+    NOT covered: a non-.md file (hack scripts, workflows) -- docs only -- and a
+    command assembled through a variable.
     """
-    cmd = re.compile(r"\bhelm\b[^\n]*\b(?:install|upgrade)\b[^\n]*\./chart\b")
+    # THE TARGET IS A TOKEN, NOT A SUBSTRING: `./chart`, `chart/`, `chart`,
+    # `$PWD/chart`, quoted or not, followed by a separator. `charts/...`
+    # (the OCI namespace) and `chart/values.yaml` (a path INSIDE the chart) are
+    # not it, which the arms below pin.
+    cmd = re.compile(
+        r"""\bhelm\b[^\n]*\b(?:install|upgrade)\b[^\n]*"""
+        r"""(?<![^\s"'=])(?:\./|\$PWD/|\$\{PWD\}/)?chart/?(?=[\s"'\\;|&)]|$)""")
 
     bad = 'helm upgrade --install nova-kog ./chart -n krateo-system \\'
+    # The two spellings that PASSED on 2026-11-29 (measured by injection into
+    # README.md): the target on a continuation line, and `chart/` with no dot.
+    bad_cont = ["helm upgrade --install nova-kog \\", "  ./chart -n krateo-system"]
+    bad_nodot = 'helm install nova chart/ -n krateo-system'
     good_oci = ('helm upgrade --install nova-kog '
                 'oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog '
                 '--version 0.1.5 \\')
     good_prose = "Installing from a clone instead (`./chart`) needs the placeholder stamped"
-    if not cmd.search(bad):
+    good_inside = 'helm template x oci://r/c --version 1.2.3 -f chart/ci/render-values.yaml'
+
+    def find(lines):
+        return [n for n, text in _logical_lines(lines) if cmd.search(text)]
+
+    if not find([bad]):
         errors.append("validate.py: the unstampable-install screen fails its "
                       "known-BAD assertion; the six commands it was written for "
                       "would escape again")
         return
-    if cmd.search(good_oci):
-        errors.append("validate.py: the unstampable-install screen fires on the "
-                      "CORRECT published-chart command")
+    if not find(bad_cont):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "`./chart` on a CONTINUATION line, which passed on "
+                      "2026-11-29 -- it is blind to a wrapped command again")
         return
-    if cmd.search(good_prose):
-        errors.append("validate.py: the unstampable-install screen fires on "
-                      "prose about ./chart, which overview.md needs in order to "
-                      "explain the prerequisite")
+    if not find([bad_nodot]):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "`helm install ... chart/`, which passed on 2026-11-29")
         return
+    for good in (good_oci, good_prose, good_inside):
+        if find([good]):
+            errors.append("validate.py: the unstampable-install screen fires on "
+                          f"a CORRECT line, so it would block legitimate docs: "
+                          f"{good!r}")
+            return
 
     hits = []
     for path in _docs():
@@ -2262,9 +2339,8 @@ def verify_no_unstampable_install(errors):
             errors.append(f"{path}: unreadable, so it is NOT screened for an "
                           f"unstampable install ({e})")
             continue
-        for i, line in enumerate(lines, 1):
-            if cmd.search(line):
-                hits.append(f"{path}:{i}")
+        for n in find(lines):
+            hits.append(f"{path}:{n}")
     if hits:
         errors.append(
             f"these docs instruct an install from the working tree: {hits}. "
@@ -2295,6 +2371,16 @@ def verify_documented_chart_version(errors):
     pass, which is the defect this repo has found seven times -- and a missing
     tag in CI has a specific cause worth naming (a shallow checkout), so the
     message names it.
+
+
+    UPDATED 2026-11-29 after injection. A `--version` on the CONTINUATION line of
+    a wrapped install passed; the sweep now reads backslash-joined lines, with
+    an arm for it. LIMITS that remain, measured and unfixed: the pattern names
+    the chart `openstack-nova-operator-kog`, so after the R1 rename a PARTIAL
+    rename of the docs silently drops the renamed docs from the sweep (a full
+    rename trips `found == 0` loudly, and that is the only reason the partial
+    case is the dangerous one). And the newest TAG is not the newest PUBLISHED
+    chart: a tag whose publish failed satisfies this screen. UNVERIFIED here.
     """
     tags = []
     try:
@@ -2332,6 +2418,15 @@ def verify_documented_chart_version(errors):
         errors.append("validate.py: the chart-version screen matches ANOTHER "
                       "chart's --version, so it would demand our tag of theirs")
         return
+    # The spelling that PASSED on 2026-11-29: `--version` on the continuation
+    # line, which is how these docs wrap a long install.
+    wrapped = ["helm install n oci://x/openstack-nova-operator-kog \\",
+               "  --version 0.1.5"]
+    if [v for _, t in _logical_lines(wrapped) for v in pat.findall(t)] != ["0.1.5"]:
+        errors.append("validate.py: the chart-version screen does not read a "
+                      "`--version` on a CONTINUATION line, which passed on "
+                      "2026-11-29 -- it is blind to a wrapped install again")
+        return
 
     stale, found = [], 0
     for path in _docs():
@@ -2343,7 +2438,7 @@ def verify_documented_chart_version(errors):
             errors.append(f"{path}: unreadable, so its chart version is NOT "
                           f"checked ({e})")
             continue
-        for i, line in enumerate(lines, 1):
+        for i, line in _logical_lines(lines):
             for v in pat.findall(line):
                 found += 1
                 if v != newest:
@@ -2512,6 +2607,16 @@ def verify_chart_icon_is_org_controlled(errors):
     hours later; charts publish continuously. So treat any figure here as a
     point-in-time reading, not a fact -- which is the reason the selector matters
     more than the number.
+
+
+    WHAT "ORG CONTROLLED" MEANS HERE, measured 2026-11-29: the URL PREFIX is an
+    org, not a repository and not a file that exists. A URL under
+    `krateo-blueprints/nonexistent-repo/...` or
+    `krateo-platformops/.github/main/gone.svg` PASSES. The live value points
+    into ANOTHER repository (krateo-platformops/.github), so the self-hosted
+    "file must be committed" arm below never runs on it. The screen does not
+    fetch the URL (it returned 200 when last fetched by hand). Left as is: a
+    decision on whether to fetch, or to self-host, is not made.
     """
     path = "chart/Chart.yaml"
     try:
@@ -2801,6 +2906,14 @@ def verify_boot_index_has_no_lower_bound(errors):
     SCOPED TO THE FIELD, NOT TO THE FILE. A lower bound elsewhere may be
     perfectly correct -- `volume_size` could legitimately carry `minimum: 1` --
     so this refuses one key under one property rather than banning a keyword.
+
+
+    SOUND for the realistic edits, with measured bypasses (2026-11-29): adding
+    `minimum: 0` or removing `nullable: true` fails, as intended. A quoted key
+    (`"minimum": 0`) or a space before the colon (`minimum : 0`) PASSES, because
+    the key regex is anchored on the bare spelling. A flow-style boot_index
+    (`boot_index: {...}` on one line) fails safe ("no property found"). Only
+    the FIRST `boot_index` block in the file is read; there is one today.
     """
     import re
 
@@ -2910,10 +3023,33 @@ def verify_no_request_field_above_microversion_baseline(errors):
     verify_no_header_parameters_in_assets records), and `components.schemas`
     entries are shared by `$ref`, so true reachability needs resolution that is
     not available here. What IS available textually is the enclosing schema
-    name, and this chart names request-direction schemas consistently: `*Spec`,
-    `*CreateRequest`, `*UpdateRequest` -- 12 of 33 today. That convention is the
-    screen's premise and is asserted below rather than assumed: if it ever stops
-    holding, the controls fail loudly instead of the sweep going quiet.
+    name.
+
+    THE CLASSIFICATION IS INVERTED, AND THAT IS THE FIX (2026-11-29). It used to
+    recognise REQUEST schemas by suffix (`*Spec`, `*CreateRequest`,
+    `*UpdateRequest`) and call everything else a response. Measured by
+    injection on 2026-11-29: an `x-nova-microversion: "2.32"` under
+    `BlockDeviceMappingV2` PASSED, although that is the very case this docstring
+    names above -- `BlockDeviceMappingV2`, `Network` and `SecurityGroup` are
+    request-only schemas nested inside `ServerSpec`, and their names carry no
+    suffix, so they were read as responses. A trailing `# comment` after the
+    annotation also hid it from the line regex. Both are closed.
+
+    Now a schema is a RESPONSE only if its name ends in `Summary`, `Envelope` or
+    `Response` (the names this chart gives to what Nova sends back); EVERYTHING
+    ELSE IS TREATED AS A REQUEST. The unknown case therefore fails LOUD (a new
+    shared schema that is annotated is refused until it is classified or
+    exempted) instead of passing silent, which is the direction the old rule
+    erred in. An annotation outside `components.schemas` (a parameter, an inline
+    body) is likewise treated as a request. The cost is a possible false
+    positive on a future response-only schema with an unusual name; the answer
+    is to name it `*Summary`/`*Response` or to use `exempt` with a reason.
+
+    WHAT IS STILL NOT COVERED, stated rather than implied. Only fields that
+    CARRY an `x-nova-microversion` annotation are seen. A request field above
+    2.1 that nobody annotated passes: the screen checks the annotation's
+    direction, not the field's truth. That is a property of the discipline of
+    annotating, which nothing here enforces.
     """
     import glob
     import re
@@ -2926,26 +3062,43 @@ def verify_no_request_field_above_microversion_baseline(errors):
     # nothing else makes Nova accept it.
     exempt = {}
 
-    ann = re.compile(r'^(\s*)x-nova-microversion:\s*"?([0-9]+)\.([0-9]+)"?\s*$')
+    # A trailing `# comment` is allowed after the value: the previous pattern
+    # ended at `\\s*$` and so did not see an annotated line carrying one.
+    ann = re.compile(r'^(\s*)x-nova-microversion:\s*"?([0-9]+)\.([0-9]+)"?\s*(?:#.*)?$')
     schema_key = re.compile(r'^    ([A-Za-z0-9_]+):\s*$')
     prop_key = re.compile(r'^(\s+)([A-Za-z0-9_]+):\s*$')
-    REQUEST_SUFFIXES = ("Spec", "CreateRequest", "UpdateRequest")
+    RESPONSE_SUFFIXES = ("Summary", "Envelope", "Response")
 
-    def judge(text):
-        """(line, schema, version, direction) for every annotation found.
+    def direction_of(schema):
+        if schema and schema.endswith(RESPONSE_SUFFIXES):
+            return "response"
+        return "request"
+
+    def scan(text):
+        """((line, schema, prop, version, direction) rows, schema names).
 
         The sweep AND the controls call THIS, so a passing control is evidence
         about the code that runs rather than about a retyped copy of it.
         """
-        out = []
+        out, names = [], []
         cur_schema = None
         prop_stack = []
+        in_components = in_schemas = False
         for i, line in enumerate(text.splitlines(), 1):
             if not line.strip():
                 continue
+            if re.match(r"^[A-Za-z]", line):
+                in_components = line.startswith("components:")
+                in_schemas = False
+                cur_schema = None
+            elif in_components and re.match(r"^  [A-Za-z]", line):
+                in_schemas = line.startswith("  schemas:")
+                if not in_schemas:
+                    cur_schema = None
             m = schema_key.match(line)
-            if m:
+            if m and in_schemas:
                 cur_schema = m.group(1)
+                names.append(cur_schema)
                 prop_stack = []
                 continue
             pm = prop_key.match(line)
@@ -2957,14 +3110,14 @@ def verify_no_request_field_above_microversion_baseline(errors):
             if not a:
                 continue
             ver = (int(a.group(2)), int(a.group(3)))
-            direction = ("request"
-                         if cur_schema and cur_schema.endswith(REQUEST_SUFFIXES)
-                         else "response")
             prop = prop_stack[-1][1] if prop_stack else "<unknown>"
-            out.append((i, cur_schema, prop, ver, direction))
-        return out
+            out.append((i, cur_schema, prop, ver, direction_of(cur_schema)))
+        return out, names
 
-    # CONTROL 1: the pattern fires on an above-baseline annotation inside a
+    def judge(text):
+        return scan(text)[0]
+
+    # CONTROL 1: the screen fires on an above-baseline annotation inside a
     # request schema, and does NOT fire on the same annotation in a response
     # schema. A screen that cannot tell those apart would refuse the keypair
     # annotation this repo deliberately keeps.
@@ -2982,27 +3135,49 @@ def verify_no_request_field_above_microversion_baseline(errors):
             % (len(got_req), len(got_resp)))
         return
 
+    # CONTROL 1b: THE INPUT THAT PASSED. A request-only schema with no
+    # recognised suffix (BlockDeviceMappingV2, Network, SecurityGroup) must be
+    # read as a request, and a trailing comment must not hide the annotation.
+    for label, planted in (
+            ("an unsuffixed request-only schema",
+             planted_req.replace("FooSpec", "BlockDeviceMappingV2")),
+            ("an annotation carrying a trailing comment",
+             planted_req.replace('"2.32"', '"2.32" # note')),
+            ("an annotation outside components.schemas",
+             'paths:\n  /x:\n    get:\n      parameters:\n        - name: a\n'
+             '          x-nova-microversion: "2.32"\n'),
+            ("an annotation under components but not under schemas",
+             'components:\n  parameters:\n    P:\n      x-nova-microversion: "2.32"\n'
+             '  schemas:\n    FooSummary:\n      type: object\n')):
+        if not [r for r in judge(planted) if r[4] == "request"]:
+            errors.append(
+                "validate.py: the microversion screen does NOT flag %s -- an "
+                "input class the old suffix rule read as a response (the "
+                "first two were measured passing on 2026-11-29; the third "
+                "follows from the old rule and was not measured). It is "
+                "blind again." % label)
+            return
+
     rows = []
     schema_names = set()
     for f in sorted(glob.glob(os.path.join("chart", "assets", "*.yaml"))):
         text = open(f, encoding="utf-8", errors="replace").read()
-        for line in text.splitlines():
-            m = schema_key.match(line)
-            if m:
-                schema_names.add(m.group(1))
-        for (i, sch, prop, ver, direction) in judge(text):
+        f_rows, f_names = scan(text)
+        schema_names.update(f_names)
+        for (i, sch, prop, ver, direction) in f_rows:
             rows.append((os.path.basename(f), i, sch, prop, ver, direction))
 
-    # CONTROL 2: the corpus must contain the naming convention this screen
-    # rests on. Zero request-direction schemas would make every annotation
-    # read as "response" and the sweep would pass on anything.
-    req_named = sorted(n for n in schema_names if n.endswith(REQUEST_SUFFIXES))
-    if not req_named:
+    # CONTROL 2: the corpus must contain BOTH directions. With no response
+    # schema every annotation would read as a request and the screen would
+    # refuse the keypair annotation it keeps on purpose; with no request schema
+    # there would be nothing to guard.
+    if not any(direction_of(n) == "request" for n in schema_names) or \
+            not any(direction_of(n) == "response" for n in schema_names):
         errors.append(
-            "validate.py: no schema in chart/assets/ is named *Spec, "
-            "*CreateRequest or *UpdateRequest, so this screen classified every "
-            "annotation as response-direction and could not fail. The naming "
-            "convention it rests on has changed.")
+            "validate.py: chart/assets/ has no schema classified as a request "
+            "or none classified as a response (names seen: %s), so the "
+            "direction rule cannot discriminate. The naming it rests on has "
+            "changed." % sorted(schema_names))
         return
 
     # CONTROL 3: the sweep must SEE the annotation this repo deliberately
@@ -3217,8 +3392,10 @@ _ASSERTS_NO_SURVIVOR = re.compile(
 def verify_chart_version_stamp_is_verified(errors):
     """Every file that stamps CHART_VERSION must also assert that none survives.
 
-    THIS IS THE SCREEN THAT CANNOT BE EVADED, and it exists because the one
-    beside it can. verify_chart_version_stamp_is_not_key_anchored matches a
+    THIS SCREEN WAS WRITTEN AS "THE SCREEN THAT CANNOT BE EVADED", AND IT CAN
+    BE -- five ways, one of them a comment (measured 2026-11-29; see WHAT IT
+    DOES NOT CATCH at the end). It exists because the one beside it can be
+    evaded too. verify_chart_version_stamp_is_not_key_anchored matches a
     FORM -- `.replace("version: CHART_VERSION", ...)` and its sed spellings.
     oasgen-provider reviewed that screen against eleven ways to write the same
     defect and it caught four. The misses were `re.sub(`, a `^`-anchored
@@ -3265,14 +3442,39 @@ def verify_chart_version_stamp_is_verified(errors):
 
     LIMIT, stated because it is the kind of gap this file keeps finding: this
     screen is file-scoped. A file that stamps twice and asserts once satisfies
-    it. NO FILE HERE STAMPS TWICE any more -- release-tag.yaml was the only one
-    and it is retired; its successor release.yaml stamps once, in the release
-    asset step, and asserts there. Re-measured at the migration with this
-    screen's own regexes rather than carried forward: 16 stamping files, none
-    with more than one substitution, none without an assertion. A per-stamp
+    it. [CORRECTED 2026-11-29: this paragraph used to say no file stamps twice,
+    "16 stamping files, none with more than one substitution". Re-measured with
+    this screen's own regexes there are 21 stamping files, and
+    hack/test-release-assets-stamp.sh has 2 substitutions while
+    hack/validate-prerelease-channel.py has 9. All 21 contain an assertion
+    somewhere, which is precisely what file scope accepts.] A per-stamp
     screen would need to pair each substitution with a following assertion in
     the same block, which the YAML nesting here does not make reliable to
     parse.
+
+    WHAT IT DOES NOT CATCH, each one RUN as an injection on 2026-11-29 and each
+    one PASSING:
+
+      * a stamper it does not recognise by FORM: `${body//CHART_VERSION/1}`,
+        `yq -i '.version = strenv(V)'`, or a variable-indirected
+        `PH='CHART_VERSION'; s.replace(PH, ...)`. Not recognised as a stamper,
+        so no assertion is demanded.
+      * a stamper outside its globs: hack/lib/*.sh, .github/workflows/*.yml
+        (the glob is `*.yaml`), composite actions, scripts/*.sh.
+      * an assertion that is a COMMENT. `# grep -q CHART_VERSION c` satisfies
+        the assertion regex, because it is searched over the whole file text.
+      * an assertion about the wrong file: a `grep -q CHART_VERSION` of the
+        UNSTAMPED source counts the same as one of the staged copy.
+      * a file that stamps twice and asserts once (file scope, above).
+
+    This is a cheap form check run on every PR. It catches the common shape (a
+    `sed`/`.replace`/`re.sub` stamper with no assertion anywhere) and nothing
+    more is claimed. THE PROPERTY -- no placeholder survives into what is
+    published -- is asserted where the published artifact is made: release-oci
+    3.1.0's own stamp check reads the PACKAGE rather than the sed, and the dry
+    run (46253819457) produced a tgz reported to show `version` and
+    `appVersion` stamped with 0 CHART_VERSION survivors. I did not open that
+    tgz; I confirmed the run succeeded.
     """
     # Arms for both patterns, in both directions.
     assert _STAMPS_PLACEHOLDER.search('sed -i "s/CHART_VERSION/${V}/g" "$cf"')
@@ -3360,6 +3562,15 @@ def verify_chart_version_stamp_is_not_key_anchored(errors):
     (`.replace("`, `s/`, `s|`) immediately before the key -- so the many
     documents that quote `version: CHART_VERSION` as a fact about the file are
     untouched. This file is skipped because this docstring quotes the bad form.
+
+    THE CHAIN IS BROKEN AT BOTH ENDS (measured 2026-11-29). This screen matches a
+    FORM, and misses `s#version: CHART_VERSION#...#`, `s/^version: CHART_VERSION/`
+    and `.replace('CHART_VERSION', '1', 1)` -- all three PASS. The backstop it
+    leans on, verify_chart_version_stamp_is_verified, is itself satisfiable by a
+    comment and by any stamper it does not recognise, so a defect this screen
+    misses is not reliably caught there either. What actually covers the
+    published chart is release-oci's stamp check on the package (see that
+    screen's docstring); both screens are cheap form checks and nothing more.
     """
     # Arms. The known-bad form must match, and every good form must not --
     # a screen that cannot say "no" cannot say "yes" either.
@@ -3885,6 +4096,15 @@ def verify_chart_ci_render_values(errors):
     it gets deleted in good faith; its absence would only surface as a failed
     release. The url must carry the `/v2.1/<segment>` path or the chart's own
     guard refuses it and the gate fails the same way.
+
+
+    VERDICT UNCLEAR, 2026-11-29, and left unchanged. (a) It passes as soon as ANY
+    one file is good: a second `*-values.yaml` with a nonsense url is accepted.
+    (b) Its url regex is looser than the chart's own helper: `ftp://x/v2.1/p` and
+    `/v2.1/%%` satisfy it, and whether the helper's `novaUrl` accepts them was
+    NOT measured (a helm render was not run). (c) Nothing in this repository
+    renders the chart with these values; the claim that the org image gate
+    renders `chart/ci/*-values.yaml` is the vendor's and is UNVERIFIED here.
     """
     url_re = re.compile(r"/v2\.1/[^/\s]+")
 
@@ -3959,6 +4179,15 @@ def verify_chart_helmignore_excludes_ci(errors):
     A later tidy-up removing the self-reference passes every other gate, so
     this reads the file. It cannot see packaging; lint.yaml's helm package
     step does.
+
+
+    SOUND, with one measured bypass (2026-11-29): appending `!ci/` AFTER the two
+    required lines re-includes ci/ in the package and this screen still passes,
+    because it checks that the lines exist, not their net effect. The valid
+    spellings `ci` and `/ci/` are refused (a false positive, so it fails safe).
+    Deleting either required line fails, as intended. The packaging itself is
+    asserted behaviourally by lint.yaml's `helm package` step, which is what
+    would catch `!ci/`; I read that step and did not run it.
     """
     def problem(text):
         """text: file contents, or None when the file is missing."""
@@ -4421,6 +4650,35 @@ def verify_release_dry_run_gates_every_mutation(errors):
     whole value is that it cannot miss one silently. A new mutating verb must be
     added here on purpose -- and the VERBS list being wrong is caught by the
     self-test below, which requires each verb to be found somewhere in the file.
+
+    THE NAME OVERSTATES WHAT IT SEES (audited by injection, 2026-11-29). It reads
+    the `run:` text of the steps in release.yaml and, through them, the scripts
+    those steps invoke. It does NOT see:
+
+      * THE REGISTRY PUSH. That is the `release-oci` job, a job-level `uses:`
+        with no `steps:`, so there is no `run:` to read. Setting its `dry_run:`
+        input to the literal `false` PASSES this screen.
+      * a mutation spelled any way but the two verbs in VERBS. A step using
+        `softprops/action-gh-release`, or `gh api -X POST .../releases`, PASSES.
+      * the MEANING of the gate. A step counts as gated if its executable text
+        contains the PREFIX `if [ "${DRY_RUN}"`. Changing the comparison to
+        `= "never"` leaves the prefix and kills the gate, and PASSES; so does a
+        second, bare `gh release upload` placed after the gated block in the
+        same step.
+      * prerelease.yaml, which also publishes, and is not read at all.
+
+    So this is a cheap FORM check run on every PR, and it catches the case it was
+    written for (the whole gate deleted: measured, it fails). The property
+    itself -- "a rehearsal publishes nothing" -- is proven by RUNNING, not by
+    this screen:
+
+      release path  run 46253819457 (dispatch, dry_run=true): 0.1.13 ABSENT
+                    from GHCR, control 0.1.12 PRESENT, `collect` and
+                    `publish-index` skipped. Verified here: the run exists, is a
+                    dispatch of `release`, succeeded, and those two jobs were
+                    skipped. NOT re-verified here: the GHCR contents.
+      channel       run 46252581021 (prerelease, same shape, 0.1.13-main.gbfc67d9).
+                    Verified here only that it exists and succeeded.
     """
     path = ".github/workflows/release.yaml"
     try:

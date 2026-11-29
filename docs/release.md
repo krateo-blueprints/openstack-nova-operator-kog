@@ -11,7 +11,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 A single plain-SemVer tag (`X.Y.Z`, **no** `v` prefix) publishes the chart. The tag
 push triggers `release.yaml`, which calls the org's shared release workflow —
-`release-oci.yaml` in `krateo-platformops/.github`, pinned at 2.1.0 (repository
+`release-oci.yaml` in `krateo-platformops/.github`, pinned at 3.1.0 (repository
 standard R5). One call both pushes the chart and indexes it.
 
 ## What a tag ships
