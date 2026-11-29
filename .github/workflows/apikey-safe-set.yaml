@@ -11,7 +11,13 @@ name: apikey-safe-set
 #   2026-11-21  the table stopped at 0.74.0 while the deployment that actually
 #               runs these KOGs installs 0.80.0 itself -- six minors outside.
 #
-# Both gaps were closed by hand. The provider releases roughly daily, so a hand
+#   2026-11-29  the rows stopped short of the installer's fleet pin (0.98.0) and of what
+#               had been published since (0.99.0, 1.0.1, 1.1.0): measured by this workflow
+#               (runs 46236709883 and 46264433049), and the table now labels the
+#               versions it did NOT measure UNKNOWN instead of leaving a reader to interpolate.
+#
+# Both gaps were closed by hand. (All three were, and this header recording the pattern
+# did not prevent the third.) The provider releases roughly daily, so a hand
 # audit works exactly as often as someone happens to look. One dispatch instead.
 #
 # IT CARRIES ITS OWN CONTROLS AND REFUSES TO REPORT WITHOUT THEM: 0.54.0 must

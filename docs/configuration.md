@@ -93,15 +93,50 @@ Pin **oasgen-provider `0.52.0`, or `0.54.1` or later. NOT `0.53.0` and NOT
 > | `0.54.1` | **yes** (3 mentions) | removed | fixed |
 > | `0.55.0` | yes | removed | fixed |
 > | `0.56.0` | yes | removed | fixed |
+> | `0.57.0` – `0.59.0` | — | — | **NOT MEASURED — UNKNOWN** |
 > | `0.60.0` | **yes** (3 mentions) | removed | fixed |
+> | `0.61.0` – `0.68.0` | — | — | **NOT MEASURED — UNKNOWN** |
 > | `0.69.0` | **yes** (3 mentions) | removed | fixed |
-> | `0.74.0` | **yes** (3 mentions) | removed | fixed — **and what the installer ships** |
+> | `0.70.0` – `0.73.0` | — | — | **NOT MEASURED — UNKNOWN** |
+> | `0.74.0` | **yes** (3 mentions) | removed | fixed — **the installer's pin when this chart's docs were aligned; it now pins `0.98.0`** |
+> | `0.75.0` – `0.79.0` | — | — | **NOT MEASURED — UNKNOWN** |
 > | `0.80.0` | **yes** (3 mentions) | removed | fixed — **and what dp303 installed as of 2026-11-21** |
+> | `0.81.0` – `0.83.x` | — | — | **NOT MEASURED — UNKNOWN** (the `0.83.0-rc` tags no longer exist) |
 > | `0.84.0` | **yes** (3 mentions) | removed | fixed |
 > | `0.85.0` | **yes** (3 mentions) | removed | fixed — **RETRACTED, creates no controllers** |
 > | `0.85.1` | **yes** (3 mentions) | removed | fixed — **RETRACTED, creates no controllers** |
-> | `0.98.0` | **yes** (3 mentions) | removed | fixed — **pinned by the installer and running on a live cluster (PEER-REPORTED, below)** |
-> | `1.0.0` | **yes** (3 mentions) | removed | fixed — **not a compatibility statement (PEER-REPORTED, below)** |
+> | `0.86.0` – `0.97.0` | — | — | **NOT MEASURED — UNKNOWN** |
+> | `0.98.0` | **yes** (3 mentions, 17276 B) | removed | fixed — **the installer's pin as of 2026-11-29; measured here by run `46264433049`** |
+> | `0.99.0` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46236709883` |
+> | `1.0.0` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46264433049`; **not a compatibility statement (below)** |
+> | `1.0.1` | **yes** (3 mentions, 17276 B) | removed | fixed — measured here by run `46264433049` |
+> | `1.1.0` | **yes** (3 mentions, **19828 B**) | removed | fixed — measured here by run `46264433049`; **the consumer file grew 2552 bytes, see below** |
+>
+> **HOW TO READ THE TABLE: every row is either MEASURED or UNKNOWN, and a gap is not a pass.**
+> Safety here is **not monotonic** — `0.53.0` and `0.54.0` are broken while `0.52.0` and
+> `0.54.1` are fine — so two measured-safe neighbours say **nothing** about any version
+> between them. The `NOT MEASURED` rows are UNKNOWN, not "probably fine": do not interpolate
+> across them. `0.99.0` was measured on its own for exactly that reason, instead of being
+> inferred from `0.98.0` and `1.0.0` both passing.
+>
+> **A `fixed` verdict is NOT a statement that a version is usable.** It means one thing: the
+> three source files this instrument reads still yield the apiKey grant. `0.85.0` and
+> `0.85.1` read safe and **cannot create a controller at all**. Installability is a separate
+> question with separate evidence, and nothing in this table is a recommendation.
+>
+> **This adds measured rows. It does not move the floor.** The documented floor is unchanged:
+> **`>= 0.52.0 except 0.53.0, 0.54.0`** (the pin stays `0.52.0`). A `1.1.0` row is a reading,
+> not a recommendation to run `1.1.0`.
+>
+> **`1.1.0`'s CONSUMER FILE GREW 2552 BYTES (17276 → 19828) AND THE MEASURE STILL PASSES.**
+> That is not a defect: the instrument counts apiKey mentions and 3 is 3. It does mean
+> `authsecretrbac.go` changed substantially at `1.1.0`, and this check would not have noticed a
+> change that broke something it does not look at. The check is deliberately narrow (the
+> same principle as asserting `types.go`'s tag set and not its sha), so a row here must never
+> read as "nothing changed". Runs `46236709883` (`0.99.0`) and `46264433049`
+> (`0.98.0`, `1.0.0`, `1.0.1`, `1.1.0`) both held their controls: `0.54.0` read 0 mentions
+> at 16010 B (BROKEN) and `0.74.0` read 3 at 17276 B, with the deriver absent at `0.54.0`
+> and present at `0.74.0`, and `types.go`'s tag set matched at every version.
 >
 > **THE READING NOW COVERS THREE FILES.** `authsecretrbac.go` only *consumes* the
 > auth-secret paths. The list is *derived* in `oas2jsonschema/auth_secret_refs.go`
@@ -149,10 +184,16 @@ Pin **oasgen-provider `0.52.0`, or `0.54.1` or later. NOT `0.53.0` and NOT
 > **PEER-REPORTED, NOT MEASURED HERE.** From the installer session, measured by
 > them on cluster `krateo-057` on 2026-11-28: the installer pins oasgen-provider
 > `0.98.0` **and a live cluster runs it**. All three reads are identical from
-> `0.74.0` through `1.0.0`, so the grant the six apiKey documents depend on **is
+> `0.74.0` through `1.0.0` (**since re-measured here for `0.98.0`, `0.99.0`, `1.0.0`, `1.0.1` and `1.1.0`, see
+> the table; the deriver and `types.go` are identical at all of them, and only `1.1.0`'s consumer file differs in size**), so the grant the six apiKey documents depend on **is
 > intact at the version running in production today**. The gap this closed was
 > not only about a future bump: `0.98.0` sat 24 minors outside everything this
-> table had measured while it was the version in use. From the oasgen-provider
+> table had measured while it was the version in use. **THAT IS THE THIRD TIME THIS TABLE DRIFTED**
+> (`0.56.0` against README's `0.74.0`; `0.74.0` against the deployment's `0.80.0`; then `0.84.0`–`0.85.1`
+> against the retraction, and `0.98.0` against the installer's fleet pin), **and the header of
+> `apikey-safe-set.yaml` already recorded the first two.** Documenting the pattern did not stop it. The
+> dispatchable instrument makes closing a gap one run; keeping the gap closed still takes someone running it
+> when the fleet's version moves, and a version published since (`1.1.0`) is a gap again until then. From the oasgen-provider
 > session: `1.0.0` is **not** a compatibility statement — zero CRD, chart,
 > `values.yaml` or `values.schema.json` changes from `0.99.0`, a nil-contract fix
 > in the rest client plus a dependency bump; the only consumer-visible consequence
