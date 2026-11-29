@@ -59,11 +59,25 @@
 # `!inputs.dry_run`. UNEXERCISED until a dispatched dry run: this is read, not run, and the dry run
 # rehearses rather than publishes.
 #
-# THE PIN IS A COMMIT, DEREFERENCED, NOT A TAG OBJECT. `refs/tags/3.0.0` is an annotated tag object
-# 0b5c277d469b0548b7e194c51369cfc01f2376f3 that PEELS to the commit below
-# (`git ls-remote ... refs/tags/3.0.0 refs/tags/3.0.0^{}`; the same read on 2.3.2 returned the
-# 2dfa5a4 object and the ce07893 commit this file used to pin, which is the control that the
-# dereference is real). A tag ref and the commit it names are different objects and pinning the tag
+# 3.0.0 -> 3.1.0 (the pin below), PIN-ONLY, so this repository pins release-oci at ONE version (prerelease.yaml
+# already called 3.1.0). This file passes no `ref` and must keep passing none: a tag-driven release publishes the
+# tag's own commit, and 3.1.0 refuses a non-empty `ref` on a tag push. Diffed, 3.0.0..3.1.0, for a caller passing
+# no `ref`: `ref` (default empty = github.sha), `resolved_sha`, the two new refusals and `commit: <sha>` in the
+# `mode:` line change no output. Two things DO change what such a caller runs, and are recorded rather than argued
+# away: (1) the `mode` job now checks out the repository (fetch-depth 0) under `permissions: contents: read`,
+# where it had `permissions: {}` and no checkout; it needs the caller to grant `contents: read`, which this job's
+# permissions do, and it means a release now makes two full clones (this one and package-and-push's); (2) the
+# nested chart-images pin moved 88eaff1 -> a95a249, which adds advisory ::warning::/::notice:: lines (no failing
+# step) and prunes `e2e`, `sample`, `samples` from chart discovery (for `chart_root: chart` only `chart/samples`
+# is touched, and it holds no Chart.yaml). index-gate and publish-chart are byte-identical between the charts
+# commits 1.14.1 and 1.14.2 that 3.0.0 and 3.1.0 pin; only release-preflight changed (a `ref` input, default empty).
+# UNEXERCISED FOR THIS CALLER until a dispatched dry run is compared with the 3.0.0 baseline.
+#
+# THE PIN IS A COMMIT, DEREFERENCED, NOT A TAG OBJECT. `refs/tags/3.1.0` is an annotated tag object
+# 23ebd8105abfd928685cb56760eb486ca312235f that PEELS to the commit below
+# (`git ls-remote ... refs/tags/3.1.0 refs/tags/3.1.0^{}`, which is not rate-limited the way the API is; the same
+# read on 3.0.0 returned the 0b5c277 object and the 31035dd commit this file used to pin, which is the control that
+# the dereference is real). A tag ref and the commit it names are different objects and pinning the tag
 # object pins nothing a runner can check out. Derived from the tag ref and dereferenced through the
 # tag object rather than copied from a message.
 name: release
@@ -109,7 +123,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@31035dde1b693ee7aaa8a49a3e79627775b5656e # 3.0.0
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0
     with:
       # On a tag the ref name IS the version; on a dispatch it is a branch name, so the input
       # supplies it.
