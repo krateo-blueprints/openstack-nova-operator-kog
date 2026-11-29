@@ -122,7 +122,10 @@ jobs:
         run: |
           set -euo pipefail
           bash hack/release-version.sh check prerelease "${VERSION}"
-          name=openstack-nova-operator-kog
+          # DERIVED, NEVER TYPED: chart/Chart.yaml's name is the one authority, and it is consumer-visible (the OCI path
+          # and the CompositionDefinition's url). A copy of it in this workflow would survive a rename silently.
+          name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)
+          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }
           mkdir -p pkg dist
           sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml
           if grep -q CHART_VERSION chart/Chart.yaml chart/compositiondefinition.yaml; then
@@ -159,21 +162,25 @@ jobs:
           set -euo pipefail
           mkdir -p dist/examples
           for f in examples/nova-composition/*.yaml; do
-            sed -E "s#composition\.krateo\.io/<APIVERSION>#${SERVED}#" "$f" > "dist/examples/$(basename "$f")"
+            # Only the apiVersion LINE is rewritten, and its trailing `# substitute - see header` comment is dropped from
+            # the staged copy (it tells a reader to substitute what has just been substituted). The source keeps it.
+            sed -E "s|^apiVersion: composition\.krateo\.io/<APIVERSION>[[:space:]]*(#.*)?\$|apiVersion: ${SERVED}|" "$f" > "dist/examples/$(basename "$f")"
             grep -Eq "^apiVersion: ${SERVED}([[:space:]]|\$)" "dist/examples/$(basename "$f")" \
               || { echo "::error::$f was not restamped to ${SERVED}"; exit 1; }
-            if grep -q '<APIVERSION>' "dist/examples/$(basename "$f")"; then
+            if grep -Eq '^apiVersion:.*<APIVERSION>' "dist/examples/$(basename "$f")"; then
               echo "::error::$f still carries the <APIVERSION> placeholder"; exit 1
             fi
           done
-          cd_version=$(sed -n 's/^    version:[[:space:]]*//p' "dist/compositiondefinition-openstack-nova-operator-kog.yaml")
+          name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)
+          [ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }
+          cd_version=$(sed -n 's/^    version:[[:space:]]*//p' "dist/compositiondefinition-${name}.yaml")
           [ "composition.krateo.io/v${cd_version//./-}" = "${SERVED}" ] \
             || { echo "::error::the CompositionDefinition installs ${cd_version}, which serves composition.krateo.io/v${cd_version//./-}, not ${SERVED}"; exit 1; }
           {
             echo "PRE-RELEASE ${VERSION}. NOT A RELEASE, NOT IN THE MARKETPLACE."
             echo "commit: ${SHA}"
             echo "built by: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "chart: ${OCI_REPO}/openstack-nova-operator-kog --version ${VERSION}"
+            echo "chart: ${OCI_REPO}/${name} --version ${VERSION}"
             echo "served at: ${SERVED}"
           } > dist/PRERELEASE.txt
           ls -1 dist dist/examples
@@ -194,7 +201,7 @@ jobs:
             echo
             echo '```console'
             echo "gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n prerelease-${VERSION} -D ./prerelease"
-            echo "kubectl apply -f ./prerelease/compositiondefinition-openstack-nova-operator-kog.yaml"
+            echo "kubectl apply -f ./prerelease/compositiondefinition-*.yaml"
             echo "kubectl apply -f ./prerelease/examples/composition.yaml"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

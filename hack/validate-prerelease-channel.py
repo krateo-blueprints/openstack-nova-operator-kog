@@ -156,13 +156,19 @@ def workflow_problems(text):
     # The restamp itself: a sed that rewrites the composition.krateo.io apiVersion to ${SERVED}, in a step that loops
     # over examples/composition. A step that only greps for ${SERVED} afterwards is not one.
     restamp = [i for i, r in enumerate(runs) if "examples/nova-composition/*.yaml" in r and re.search(
-        r'sed -E "s#composition\\\.krateo\\\.io/<APIVERSION>#\$\{SERVED\}#"', r)]
-    survivor = [i for i, r in enumerate(runs) if "grep -q '<APIVERSION>'" in r]
+        r'sed -E "s\|\^apiVersion: composition\\\.krateo\\\.io/<APIVERSION>\[\[:space:\]\]\*\(#\.\*\)\?\\\$\|apiVersion: \$\{SERVED\}\|"', r)]
+    survivor = [i for i, r in enumerate(runs) if "grep -Eq '^apiVersion:.*<APIVERSION>'" in r]
     gate = [i for i, r in enumerate(runs) if "workflows/validate.yaml/runs" in r and 'conclusion == "success"' in r
             and '-eq 0' in r]
     agree = [i for i, r in enumerate(runs) if 'composition.krateo.io/v${cd_version//./-}" = "${SERVED}"' in r]
     if not restamp:
         out.append("never restamps examples/nova-composition to the served apiVersion ${SERVED}")
+    derived = [i for i, r in enumerate(runs) if "name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml" in r]
+    for i, r in enumerate(runs):
+        if re.search(r"^\s*name=[A-Za-z]", r, re.M):
+            out.append("step %d hard-codes the chart name; it must be read from chart/Chart.yaml" % i)
+        if "${name}" in r and (i not in derived or '[ -n "${name}" ]' not in r):
+            out.append("step %d uses ${name} without deriving it from chart/Chart.yaml and asserting it is non-empty" % i)
     if not survivor:
         out.append("never refuses an example that still carries the <APIVERSION> placeholder")
     if not gate:
@@ -193,6 +199,20 @@ for fn in sorted(os.listdir(WF)):
     # reusable workflow); prerelease.yaml is held out of it by FORBIDDEN and by the no-reusable-workflow rule.
     if fn != "release.yaml" and RELEASE_OCI in text:
         failures.append("1: %s calls %s; only release.yaml may" % (fn, RELEASE_OCI))
+
+# The chart name is READ, so renaming the chart must rename the artifact: run the workflow's own derivation line
+# against a Chart.yaml whose name is not ours.
+_line = next((l.strip() for l in pre_text.splitlines() if l.strip().startswith("name=$(sed -n 's/^name:")), None)
+if _line is None:
+    failures.append("2: no chart-name derivation line in prerelease.yaml to run")
+else:
+    with tempfile.TemporaryDirectory() as _tmp:
+        os.makedirs(os.path.join(_tmp, "chart"))
+        for _nm in ("renamed-chart-x", "another-one"):
+            open(os.path.join(_tmp, "chart", "Chart.yaml"), "w").write("apiVersion: v2\nname: %s\nversion: 1\n" % _nm)
+            _r = subprocess.run(["bash", "-c", _line + '\nprintf "%s" "$name"'], cwd=_tmp, capture_output=True, text=True)
+            if _r.stdout != _nm:
+                failures.append("2: the derived chart name is %r after Chart.yaml's name became %r" % (_r.stdout, _nm))
 
 # --- 3 -------------------------------------------------------------------------------------------------------------
 TABLE = [
@@ -327,8 +347,8 @@ MUTATE = [
     ("a persisted checkout credential", "          fetch-depth: 0\n          persist-credentials: false\n",
      "          fetch-depth: 0\n"),
     ("no shape check before push",
-     '          bash hack/release-version.sh check prerelease "${VERSION}"\n          name=openstack-nova-operator-kog\n',
-     "          name=openstack-nova-operator-kog\n"),
+     '          bash hack/release-version.sh check prerelease "${VERSION}"\n          # DERIVED',
+     "          # DERIVED"),
     ("no stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml', "true"),
     ("no CompositionDefinition stamping", 'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml',
      'sed -i "s/CHART_VERSION/${VERSION}/g; s/SOURCE_REF/${VERSION}/g" chart/Chart.yaml'),
@@ -336,9 +356,14 @@ MUTATE = [
      'sed -i "s/CHART_VERSION/${VERSION}/g" chart/Chart.yaml chart/compositiondefinition.yaml'),
     ("no survivor assertion on the stamped chart", "if grep -q CHART_VERSION chart/Chart.yaml", "if grep -q NEVERPRESENT chart/Chart.yaml"),
     ("no SOURCE_REF survivor assertion", "if grep -q SOURCE_REF chart/Chart.yaml", "if grep -q NEVERPRESENT chart/Chart.yaml"),
-    ("no example restamp", 'sed -E "s#composition\\.krateo\\.io/<APIVERSION>#${SERVED}#" "$f" > "dist/examples/$(basename "$f")"\n',
+    ("no example restamp", 'sed -E "s|^apiVersion: composition\\.krateo\\.io/<APIVERSION>[[:space:]]*(#.*)?\\$|apiVersion: ${SERVED}|" "$f" > "dist/examples/$(basename "$f")"\n',
      'cp "$f" "dist/examples/$(basename "$f")"\n'),
-    ("no example survivor assertion", "if grep -q '<APIVERSION>'", "if grep -q '<NEVERPRESENT>'"),
+    ("the stale comment kept in the staged example", "[[:space:]]*(#.*)?\\$|apiVersion: ${SERVED}|", "[[:space:]]*\\$|apiVersion: ${SERVED}|"),
+    ("a hard-coded chart name", "          name=$(sed -n 's/^name:[[:space:]]*//p' chart/Chart.yaml | head -n1)\n",
+     "          name=openstack-nova-operator-kog\n"),
+    ("no non-empty assertion on the chart name", '[ -n "${name}" ] || { echo "::error::no name: in chart/Chart.yaml"; exit 1; }\n          mkdir',
+     'mkdir'),
+    ("no example survivor assertion", "if grep -Eq '^apiVersion:.*<APIVERSION>'", "if grep -Eq '^apiVersion:.*<NEVERPRESENT>'"),
     ("no validate gate", 'if [ "${ok}" -eq 0 ]; then', 'if false; then'),
     ("no agreement check", '[ "composition.krateo.io/v${cd_version//./-}" = "${SERVED}" ]', "true"),
     ("no artifact", "        uses: actions/upload-artifact@", "        uses: actions/cache@"),
