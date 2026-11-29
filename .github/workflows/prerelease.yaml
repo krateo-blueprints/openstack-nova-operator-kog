@@ -240,9 +240,10 @@ jobs:
           if grep -q SOURCE_REF "dist/compositiondefinition-${name}.yaml"; then
             echo "::error::SOURCE_REF survived stamping the CompositionDefinition"; exit 1
           fi
-          grep -qxF "    url: oci://ghcr.io/krateo-blueprints/charts/${name}" "dist/compositiondefinition-${name}.yaml" \
-            && grep -qxF "    version: ${VERSION}" "dist/compositiondefinition-${name}.yaml" \
-            || { echo "::error::the CompositionDefinition does not install ${name} at ${VERSION}"; exit 1; }
+          if ! grep -qxF "    url: oci://ghcr.io/krateo-blueprints/charts/${name}" "dist/compositiondefinition-${name}.yaml" \
+            || ! grep -qxF "    version: ${VERSION}" "dist/compositiondefinition-${name}.yaml"; then
+            echo "::error::the CompositionDefinition does not install ${name} at ${VERSION}"; exit 1
+          fi
 
       # The example, the Composition served at this pre-release's apiVersion, beside the stamped CompositionDefinition.
       # The example ships `composition.krateo.io/<APIVERSION>` as a placeholder (its header explains why: the served
