@@ -256,18 +256,30 @@ Substitute the value you read back:
 >   The azuredevops-provider-kog fleet measured it; the github-provider-kog session
 >   relayed it to us. We have not re-run it, and it is a census of those fleets' kinds,
 >   not of this chart's.
-> - **Reported, not verified here:** the upstream fix is oasgen-provider PR #1003.
+> - **Reported, not verified here:** oasgen-provider PR #1003 (reported merged as
+>   `71bf0ecb1c2629239957b5b09e014e6fe84c866c`) makes the field get stamped on
+>   oasgen-generated CRs, and was reported as shipping in oasgen-provider **1.3.0**.
+>   **So "nothing stamps it" holds for oasgen-provider releases before 1.3.0 only**; check
+>   the version you run. Expected shape from 1.3.0, also peer-reported: present on a
+>   converged pass; still absent on a CR that never converged, on one whose last converged
+>   Observe predates its last generation change, and on one younger than a single resync.
+>   Absence there is expected, not a bug.
 > - **Verified here (opened the file):** Composition CRs are a different population
 >   from the oasgen-generated CRs this page is about, and they do get the field:
 >   `statusprojection.SetObservedGeneration(mg)` is called at
->   `internal/composition/support.go:146` in
->   `krateo-platformops/composition-dynamic-controller`, read on `main` at
->   `2e0dcdc3d263e1fe7bb697ec42ff12cca14ea03a`. So "nothing stamps it" is scoped to
->   oasgen-generated CRs, not to Krateo in general. Untested explanation for why this
+>   `go/composition-dynamic-controller/internal/composition/support.go:389` in
+>   `krateo-platformops/core-provider` (739 lines; `main` at
+>   `b82718f5ac69f6c32b3c61aa9740e1c1281a64f6` when read). So "nothing stamps it" is scoped
+>   to oasgen-generated CRs, not to Krateo in general. Untested explanation for why this
 >   does not conflict with the census: its samples may all be oasgen-generated CRs. We
 >   have not checked that.
 >
-> *Correction:* the line reference relayed to us for the Composition caller was wrong (the file has 215 lines); the citation above is the one we opened. Separately, an earlier version of this paragraph carried a source-level premise
+> *Citing Krateo source:* a component's name is often an archived repository while the live
+> code sits in a monorepo (`rest-dynamic-controller` now lives inside oasgen-provider).
+> Before citing any `krateo-platformops/<component>` path, check `archived` and
+> `pushed_at`; an archive serves content happily and a frozen file reads like a current one.
+>
+> *Correction:* an earlier version of this paragraph carried a source-level premise
 > about the runtime library from the oasgen-provider maintainers. They withdrew it, so
 > it has been removed and is not evidence for anything above. The recommendation does not
 > rest on it.
