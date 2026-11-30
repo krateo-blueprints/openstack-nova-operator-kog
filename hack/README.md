@@ -130,6 +130,14 @@ without failing. Keep the commands here in the same form CI invokes them.
     bash hack/probe-observe-rejection.sh --validate-mock   # needs docker, not a cluster
     bash hack/validate-redirect-mock.sh     # needs docker, not a cluster
 
+The create-window arm (`hack/nova-create-window.py`, `hack/probe-nova-create-window.sh`) takes
+`Synced=True/ReconcileSuccess` as a precondition. That condition means the reconciler returned
+without error, **not** that a vendor call happened: on a verb the RestDefinition does not declare,
+a nil return is read as success (measured at oasgen 1.5.1, run 46424440420: a kind with no `update`
+verb showed `Synced=True` at +30s and +665s with 0 writes after the create; the mechanism is
+peer-reported by the oasgen-provider session, not verified here). The gate is sound today because it
+measures a create and every kind in this chart declares a `create` verb; it does not check for one.
+
 `SC2016` ("expressions don't expand in single quotes") fires on every awk
 program held in a shell variable, because `$2` is awk's field reference and
 *must* reach awk unexpanded. Disable it with the reason on the line above, as

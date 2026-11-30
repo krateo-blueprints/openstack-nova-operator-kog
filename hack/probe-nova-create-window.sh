@@ -332,6 +332,12 @@ PY
   apply_instance "$name" || { echo "apply failed" >&2; }
 
   # ---- PRECONDITION: the create succeeded. Not part of the result. ----
+  # BOUND: Synced=True/ReconcileSuccess means the reconciler returned without error,
+  # NOT that a vendor call was made: on a verb the RestDefinition does not declare, a nil
+  # return is read as success (peer-reported, oasgen #1012; measured run 46424440420 at
+  # oasgen 1.5.1). This precondition is sound here because the arm measures a CREATE and
+  # every kind in this chart declares a create verb; the cap check below reads the vendor
+  # directly, which is what actually shows a server exists. Behaviour is unchanged.
   t0=$SECONDS
   while [ $(( SECONDS - t0 )) -lt "$SYNCED_WAIT_S" ]; do
     if [ "$(cond_field "$name" Synced status)" = True ] && \

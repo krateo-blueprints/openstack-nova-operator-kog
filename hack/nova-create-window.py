@@ -76,6 +76,20 @@ without them is VOID). They are:
                      in `discarded_findings`, reported, not used for the exit)
   never-ready        Ready was never True: there is nothing to leave
 VOID-class reasons (also make the draw unusable): synced-false, synced-never.
+SYNCED IS NOT A VENDOR CALL. Bound on what Synced=True/ReconcileSuccess means (MEASURED, run 46424440420 at oasgen 1.5.1:
+a kind with no `update` verb, the vendor answering a declared spec array as [], 9 requests seen
+by the request-logging stand-in -- POST 1, GET 8 -- and 0 writes after the create, yet
+Synced=True/ReconcileSuccess at +30s and again at +665s). It means the reconciler RETURNED
+WITHOUT ERROR. It does NOT mean a vendor call was made: on a verb the RestDefinition does not
+declare, a nil return is read as success. MECHANISM, PEER-REPORTED by the oasgen-provider
+session and NOT verified here: restResources.go:2126-2128 logs an ERROR and returns nil;
+unstructured-runtime@v1.38.1 worker.go:1975-1992 reads the nil as success, sets
+ReconcileSuccess and records a Normal UpdatedExternalResource event (the update-path twin of
+oasgen #624, recorded on #1012; the Warning event whose reason says ResourceUpdated while its
+message says it is not updating is #690). This arm relies on something else: it measures a
+CREATE window, and every kind in this chart declares a `create` verb (chart/templates/rd-*.yaml),
+so Synced here is sound today for that reason, not by luck. It would NOT be sound for a kind
+with no create verb; this gate does not check for one.
 `load_limit` is a number CHOSEN for a 2-4 vCPU runner and NOT MEASURED; the first
 dispatch records the loads so it can be set from data.
 """
@@ -415,6 +429,9 @@ def events_of(recs):
 
 def synced_state(evs):
     """-> (state, t_synced, detail). state: ok | false | never.
+    NOTE: "ok" means Synced=True/ReconcileSuccess was seen, i.e. the reconciler returned
+    without error. It is not evidence that a vendor request was made (see the module
+    docstring, "SYNCED IS NOT A VENDOR CALL").
     A transient False before the first True is NOT a void (reported by the
     caller); False is void only if True is never reached."""
     first_ok, last = None, None
@@ -595,6 +612,11 @@ def classify_draw(d, rules):
         "events", "by_type", "probable_relists", "stdin_clean_eof", "leftover_bytes", "exit_cause")}
 
     # --- precondition (requirement 1): the create SUCCEEDED ----------------
+    # BOUND: Synced=True/ReconcileSuccess = the reconciler returned without error, NOT
+    # that a vendor call happened (on an undeclared verb a nil return reads as success;
+    # peer-reported, oasgen #1012 / #624; measured run 46424440420). Sound HERE because
+    # this arm measures a CREATE window and every kind declares a create verb. Full text
+    # in the module docstring. Behaviour deliberately unchanged.
     st, t_synced, detail = synced_state(evs)
     out["synced"] = {"state": st, **detail}
     if st == "false":
