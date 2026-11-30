@@ -90,8 +90,9 @@ STALE = 5
 FIELD_SINCE = (0, 54, 0)
 
 # ---------------------------------------------------------------------------
-# THE WARNINGS THIS CHART IS EXPECTED TO CARRY (seven until 2026-11-30; nine
-# since ComputeVolumeAttachment was enabled by default, which added two).
+# THE WARNINGS THIS CHART IS EXPECTED TO CARRY (seven until 2026-11-30; eight
+# since ComputeVolumeAttachment was enabled by default, which added one: its
+# identifier warning cleared when the identifier became the dotted spec path).
 #
 # WHY AN ALLOWLIST AND NOT A ZERO. Until 2026-11-18 this gate demanded zero
 # warnings and was only ever reached at a pin where the field does not exist,
@@ -162,11 +163,6 @@ EXPECTED = {
             "Reads from SPEC, like nova-keypair. Appeared when the kind was "
             "enabled by default (2026-11-30, first seen on smoke platform "
             "0.98.0; the floor arm skips this gate).",
-        "status field 'volumeId' not found":
-            "DORMANT, documented in chart/templates/rd-volume-attachment.yaml "
-            "(identifiers: [volumeId]). Inert only because this kind declares "
-            "no findby; it becomes a real defect the moment it gains one, same "
-            "shape as the nova-quota tenant_id entry.",
     },
     "nova-server": {
         'parameter "id" is omitted':
