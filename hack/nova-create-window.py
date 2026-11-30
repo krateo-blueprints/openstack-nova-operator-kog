@@ -75,7 +75,8 @@ without them is VOID). They are:
                      ABSENCE claim (a flap already seen still counts
                      in `discarded_findings`, reported, not used for the exit)
   never-ready        Ready was never True: there is nothing to leave
-VOID-class reasons (also make the draw unusable): synced-false, synced-never.
+VOID-class reasons (also make the draw unusable): synced-false, synced-never,
+no-create-verb, create-verb-unread.
 SYNCED IS NOT A VENDOR CALL. Bound on what Synced=True/ReconcileSuccess means (MEASURED, run 46424440420 at oasgen 1.5.1:
 a kind with no `update` verb, the vendor answering a declared spec array as [], 9 requests seen
 by the request-logging stand-in -- POST 1, GET 8 -- and 0 writes after the create, yet
@@ -88,8 +89,9 @@ ReconcileSuccess and records a Normal UpdatedExternalResource event (the update-
 oasgen #624, recorded on #1012; the Warning event whose reason says ResourceUpdated while its
 message says it is not updating is #690). This arm relies on something else: it measures a
 CREATE window, and every kind in this chart declares a `create` verb (chart/templates/rd-*.yaml),
-so Synced here is sound today for that reason, not by luck. It would NOT be sound for a kind
-with no create verb; this gate does not check for one.
+so Synced here is sound for that reason. That assumption is CHECKED, not just stated: the probe
+records `create_verb` (read from the applied RestDefinition, not from a list of kind names) in
+meta.json and `create_verb_void` makes a kind with no create verb, or an unread answer, VOID.
 `load_limit` is a number CHOSEN for a 2-4 vCPU runner and NOT MEASURED; the first
 dispatch records the loads so it can be set from data.
 """
@@ -587,6 +589,42 @@ def own_window(meta, anns, evs, rules):
             "bases": "apiserver-stored minus apiserver-stored (1s resolution)"}
 
 
+def create_verb_declared(rds, group, kind):
+    """-> True | False | None. Is a `create` verb declared by the RestDefinition that
+    generates (group, kind)? Derived from the RestDefinition objects themselves
+    (spec.resourceGroup + spec.resource.kind -> spec.verbsDescription[].action), never
+    from a list of kind names. None = UNREAD: no RestDefinition matched, or the input
+    was not a RestDefinition list. UNREAD is not a yes."""
+    if not isinstance(rds, dict) or not isinstance(rds.get("items"), list):
+        return None
+    hits = [i for i in rds["items"] if isinstance(i, dict)
+            and ((i.get("spec") or {}).get("resourceGroup") == group)
+            and (((i.get("spec") or {}).get("resource") or {}).get("kind") == kind)]
+    if len(hits) != 1:
+        return None
+    verbs = (hits[0].get("spec") or {}).get("verbsDescription")
+    if not isinstance(verbs, list):
+        return None
+    return any(isinstance(v, dict) and v.get("action") == "create" for v in verbs)
+
+
+def create_verb_void(meta):
+    """-> (code, detail) | None. The CHECKED form of the bound documented above: the
+    kind under test must declare a `create` verb, because on a verb the definition
+    does not declare a nil return is read as success and Synced=True means nothing.
+    Not True is VOID, never a pass and never a finding: False names the kind; a
+    missing/None reading is VOID too (unread is not clean)."""
+    cv, kind = meta.get("create_verb"), meta.get("kind")
+    if cv is True:
+        return None
+    if cv is False:
+        return ("no-create-verb", "kind %s declares no `create` verb in its RestDefinition, so "
+                "Synced=True/ReconcileSuccess is not evidence that a create happened; nothing "
+                "was measured" % kind)
+    return ("create-verb-unread", "could not read whether kind %s declares a `create` verb "
+            "(create_verb=%r); the Synced precondition cannot be trusted" % (kind, cv))
+
+
 def classify_draw(d, rules):
     """-> dict. d keys: meta, events (list|None), final_cr, host (list|None),
     poll (list|None). Never raises on missing input: absence is a reading."""
@@ -615,11 +653,17 @@ def classify_draw(d, rules):
     # BOUND: Synced=True/ReconcileSuccess = the reconciler returned without error, NOT
     # that a vendor call happened (on an undeclared verb a nil return reads as success;
     # peer-reported, oasgen #1012 / #624; measured run 46424440420). Sound HERE because
-    # this arm measures a CREATE window and every kind declares a create verb. Full text
-    # in the module docstring. Behaviour deliberately unchanged.
+    # this arm measures a CREATE window; that every kind declares a create verb is checked by
+    # create_verb_void above (VOID otherwise). Full text in the module docstring.
+    # CREATE-VERB-CHECK
+    cvoid = create_verb_void(meta)
+    if cvoid:
+        voids.append(cvoid)
     st, t_synced, detail = synced_state(evs)
     out["synced"] = {"state": st, **detail}
-    if st == "false":
+    if cvoid:
+        pass    # VOID already recorded above; Synced is not read as evidence for this kind
+    elif st == "false":
         voids.append(("synced-false", "Synced=False reason=%s message=%s"
                       % (detail.get("reason"), detail.get("message"))))
     elif st == "never":
@@ -628,7 +672,7 @@ def classify_draw(d, rules):
 
     # --- Q2 -----------------------------------------------------------------
     flap, seq = [], []
-    if st == "ok":
+    if st == "ok" and not cvoid:
         seq = ready_sequence(evs, t_synced)
         flap = left_true(seq)
         if not any(s == "True" for _, s in seq):
@@ -1225,7 +1269,9 @@ def _write_run(root, draws, rules=None, td=None, ctl=True, cap_breach=None, oasg
         p = os.path.join(root, "draw-%d" % i)
         os.makedirs(p, exist_ok=True)
         json.dump({"draw": i, "name": "n%d" % i, "window_s": d.get("window_s", 240),
-                   "resync_s": d.get("resync_s", 180)}, open(os.path.join(p, "meta.json"), "w"))
+                   "resync_s": d.get("resync_s", 180),
+                   "kind": d.get("kind", "Instance"), "create_verb": d.get("create_verb", True)},
+                  open(os.path.join(p, "meta.json"), "w"))
         cl = d.get("controller_log", "hint")
         if cl is not None:
             with open(os.path.join(p, "controller.log"), "w") as f:
@@ -1343,6 +1389,52 @@ def _self_test():
     t("a 404 AFTER being seen -> FINDING, exit 1", 1, code)
     t("  labelled as a vanish, not as a before-BUILD", "SEEN-VANISHED-AFTER-VISIBLE",
       rep["draws"][0]["q1"]["state"])
+
+    # ---- the create-verb precondition (checked, not just stated) -------------
+    def _rd(kind, verbs, group="nova.openstack.krateo.io"):
+        return {"spec": {"resourceGroup": group, "resource": {"kind": kind},
+                         "verbsDescription": [{"action": a} for a in verbs]}}
+    rds = {"items": [_rd("Instance", ["create", "get"]), _rd("Nocreate", ["get", "delete"]),
+                     _rd("Dup", ["create"]), _rd("Dup", ["get"])]}
+    g = "nova.openstack.krateo.io"
+    t("derived from the RestDefinition: a kind with create -> True", True, create_verb_declared(rds, g, "Instance"))
+    t("  a kind without create -> False", False, create_verb_declared(rds, g, "Nocreate"))
+    t("  a kind with no RestDefinition -> UNREAD (None), not True", None, create_verb_declared(rds, g, "Ghost"))
+    t("  two RestDefinitions for one kind -> UNREAD", None, create_verb_declared(rds, g, "Dup"))
+    t("  garbage input -> UNREAD", None, create_verb_declared("x", g, "Instance"))
+    code, rep = run_case("cv_ok", [_draw(kind="Instance", create_verb=True)] * 5)
+    t("a kind declaring create proceeds normally (happy path unbroken)", 0, code)
+    code, rep = run_case("cv_no", [_draw(kind="Nocreate", create_verb=False)] * 5)
+    x = rep["draws"][0]
+    t("a kind with no create verb -> VOID, exit 2", 2, code)
+    t("  the void code is no-create-verb", "no-create-verb", _first(rep, "void", "code"))
+    t("  and the kind is named", True, "Nocreate" in x["void"][0]["detail"])
+    t("  NOT a pass: draw unusable, verdict does not start NO FLAP", True,
+      (not x["usable"]) and not str(rep.get("verdict", "")).startswith("NO FLAP"))
+    t("  NOT a finding: no flap, exit is not 1", (False, True), (x["flap"], code != 1))
+    t("  Synced is not read as evidence: no ready sequence is built", [], x["ready_sequence"])
+    code, rep = run_case("cv_unread", [_draw(create_verb=None)] * 5)
+    t("an UNREAD create verb is VOID too (unread is not clean)", (2, "create-verb-unread"),
+      (code, _first(rep, "void", "code")))
+    # the check can fail: no-op the assertion in a throwaway copy of this very file
+    # and the no-create fixture must then be WRONGLY accepted. The control runs the
+    # same fixture through the unmutated code in the same way.
+    _marker = "    cvoid = create_verb_void(meta)\n"
+    _src = open(os.path.abspath(__file__)).read()
+    _mut = _src.replace(_marker, "    cvoid = None\n", 1)
+    t("  (mutation applies: the marker was found and changed the source)", True, _mut != _src)
+    _ns = {"__name__": "nova_create_window_mutant", "__file__": os.path.abspath(__file__)}
+    exec(compile(_mut, "<mutant: create-verb check no-oped>", "exec"), _ns)
+    _fix = _draw(meta={"draw": 1, "name": "n1", "window_s": 240, "resync_s": 180,
+                       "kind": "Nocreate", "create_verb": False})
+    _ok = classify_draw(_fix, RULES)
+    _bad = _ns["classify_draw"](_fix, RULES)
+    def _cv(x):  # (no-create-verb among the voids, Synced was used to build a Ready sequence)
+        return ("no-create-verb" in [v["code"] for v in x["void"]], bool(x["ready_sequence"]))
+    t("  control: the unmutated check rejects the no-create fixture and reads no Ready sequence",
+      (True, False), _cv(_ok))
+    t("  MUTANT (check no-oped): the no-create fixture is wrongly ACCEPTED (no void, Synced used)",
+      (False, True), _cv(_bad))
 
     # ---- VOID is reachable ---------------------------------------------------
     code, rep = run_case("synced_false", [_draw(events=_mk_events(STEADY, synced="false"))] + five[:4])
@@ -1793,6 +1885,14 @@ def main(argv):
         return teardown(nova, _arg(argv, "--prefix", required=True), ids_seen_in_run(rd),
                         int(run.get("creates_issued") or 0), os.path.join(rd, "teardown.json"),
                         deadline_s=float(_arg(argv, "--deadline", "300")))
+    if cmd == "create-verb":
+        # create-verb <restdefinitions.json> <group> <kind> -> true | false | UNREAD
+        if len(argv) != 5:
+            sys.stderr.write("usage: nova-create-window.py create-verb <rd-list.json> <group> <kind>\n")
+            return EXIT_USAGE
+        v = create_verb_declared(load_json(argv[2]), argv[3], argv[4])
+        print("UNREAD" if v is None else str(v).lower())
+        return 0
     if cmd == "analyse":
         if len(argv) != 3:
             sys.stderr.write("usage: nova-create-window.py analyse <run-dir>\n")

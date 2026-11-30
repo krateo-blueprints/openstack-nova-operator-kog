@@ -284,6 +284,20 @@ teardown_run() { # <outdir> -> rc 0 proven, 4 not
   return "$rc"
 }
 
+# create_verb_reading <outfile> -> prints "<kind> <true|false|UNREAD>". The kind is the
+# CR's own (from its CRD) and the answer comes from the applied RestDefinition that
+# generates it, never from a list of kind names, so a new kind is covered unchanged.
+create_verb_reading() {
+  local out="$1" gk grp knd v
+  gk="$(kubectl get crd "$CR_RESOURCE" -o jsonpath='{.spec.group} {.spec.names.kind}' 2>/dev/null)" || gk=""
+  grp="${gk%% *}"; knd="${gk#* }"
+  if [ -z "$gk" ] || ! kubectl get restdefinitions.ogen.krateo.io -A -o json > "$out" 2>/dev/null; then
+    echo "${knd:-UNREAD} UNREAD"; return 0
+  fi
+  v="$(python3 "$PY" create-verb "$out" "$grp" "$knd")" || v=UNREAD
+  echo "$knd $v"
+}
+
 do_draw() { # <n> -> 0 (the draw's own verdict is analyse's)
   local n="$1" name d t0 kpid rpid ipid hpid ppid fpid ctl_dep synced=no i
   name="$(server_name "$RUN_ID" "$n")"
@@ -296,11 +310,16 @@ do_draw() { # <n> -> 0 (the draw's own verdict is analyse's)
   resync="$(resync_seconds)" || resync=""
   if [ -n "$resync" ] && [ "$win" -le $(( resync + 60 )) ]; then win=$(( resync + 60 )); fi
   echo "draw $n: controller resyncInterval=${resync:-UNREAD}s; observation window ${win}s (stated before the create)"
-  python3 - "$d/meta.json" "$n" "$name" "$win" "$SYNCED_WAIT_S" "$resync" <<'PY'
+  local cvr cv_kind cv_val
+  cvr="$(create_verb_reading "$d/restdefinitions.json")"
+  cv_kind="${cvr%% *}"; cv_val="${cvr#* }"
+  echo "draw $n: kind $cv_kind create verb declared in its RestDefinition: $cv_val (anything but true makes analyse VOID)"
+  python3 - "$d/meta.json" "$n" "$name" "$win" "$SYNCED_WAIT_S" "$resync" "$cv_kind" "$cv_val" <<'PY'
 import json, sys
-p, n, name, w, sw, rs = sys.argv[1:]
+p, n, name, w, sw, rs, kind, cv = sys.argv[1:]
 json.dump({"draw": int(n), "name": name, "window_s": float(w), "synced_wait_s": float(sw),
-           "resync_s": int(rs) if rs else None}, open(p, "w"))
+           "resync_s": int(rs) if rs else None, "kind": kind,
+           "create_verb": {"true": True, "false": False}.get(cv)}, open(p, "w"))
 PY
   # host state beside the draw
   ( while [ ! -e "$d/stop" ]; do host_sample >> "$d/host.jsonl"; sleep 5; done ) &
@@ -336,8 +355,8 @@ PY
   # NOT that a vendor call was made: on a verb the RestDefinition does not declare, a nil
   # return is read as success (peer-reported, oasgen #1012; measured run 46424440420 at
   # oasgen 1.5.1). This precondition is sound here because the arm measures a CREATE and
-  # every kind in this chart declares a create verb; the cap check below reads the vendor
-  # directly, which is what actually shows a server exists. Behaviour is unchanged.
+  # the kind's create verb is READ from its RestDefinition into meta.json above; `analyse`
+  # makes anything but true VOID. The cap check below reads the vendor directly.
   t0=$SECONDS
   while [ $(( SECONDS - t0 )) -lt "$SYNCED_WAIT_S" ]; do
     if [ "$(cond_field "$name" Synced status)" = True ] && \

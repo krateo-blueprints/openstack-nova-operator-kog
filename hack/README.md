@@ -135,8 +135,11 @@ The create-window arm (`hack/nova-create-window.py`, `hack/probe-nova-create-win
 without error, **not** that a vendor call happened: on a verb the RestDefinition does not declare,
 a nil return is read as success (measured at oasgen 1.5.1, run 46424440420: a kind with no `update`
 verb showed `Synced=True` at +30s and +665s with 0 writes after the create; the mechanism is
-peer-reported by the oasgen-provider session, not verified here). The gate is sound today because it
-measures a create and every kind in this chart declares a `create` verb; it does not check for one.
+peer-reported by the oasgen-provider session, not verified here). The gate is sound because it
+measures a create and the kind under test declares a `create` verb, and that is **checked**: the
+probe reads the verb from the applied RestDefinition (not from a list of kind names) into
+the per-draw meta file, and `analyse` makes a kind with no `create` verb, or an unread answer, VOID with the
+kind named (`no-create-verb` / `create-verb-unread`), never a pass and never a finding.
 
 `SC2016` ("expressions don't expand in single quotes") fires on every awk
 program held in a shell variable, because `$2` is awk's field reference and
