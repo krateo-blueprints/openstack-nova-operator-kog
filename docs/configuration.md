@@ -2043,6 +2043,52 @@ Still to be measured, and pending that live run: (a) Nova accepting a uuid-less
 with a plain `{uuid}` entry as the control, and (b) the security-group question
 above.
 
+### Reading the live run: the verdict table for `networks[].port` (issue #283)
+
+This subsection says how to **read** the openstack-as-a-service live run. It
+records no result. That run has not been recorded here, and nothing below states
+whether `port` reaches the wire. The observation is the POST body Nova receives
+on server create.
+
+| observation | verdict | whose finding |
+|---|---|---|
+| `port` present in the POST body Nova receives | that is Nova's behaviour | Nova's |
+| `port` absent from the POST body | "declared but not on the wire" | **a nova-kog finding, owned in this repo** |
+| no request body observed at all | INSTRUMENT void: says nothing about `port` | neither |
+| a request logged with no reply observed | INSTRUMENT void: says nothing about `port` | neither |
+
+Only the first two rows are about Nova or this chart. Rows 3 and 4 are about the
+instrument.
+
+**Attribution.**
+
+- Rows 1 to 3 and the ownership split were agreed between this repo and
+  `openstack-as-a-service` on 2026-11-30. This repo explicitly accepts the
+  ownership of row 2: if a field we declare does not reach the wire, the defect
+  is ours.
+- Row 4 is **PEER-REPORTED by `openstack-as-a-service`, NOT VERIFIED HERE**. They
+  report that shape in **9 of 114 exchanges** in the issue #308 logs. This repo
+  has not measured it.
+
+**A void is a void.** The tempting reading of rows 3 and 4 is "we did not see
+`port`, so it is not sent". That is the both-arms-negative mistake: an instrument
+that cannot see the body gives the same answer as a body without `port`. A void
+is reported as a void and the run is re-run. It is never filed under row 2.
+
+**Version window, measured here.**
+
+- The `port` arms run at oasgen-provider **1.0.0**, before a mid-run roll to
+  **1.2.0**. The roll target is 1.2.0 and not 1.3.0 (peer-confirmed 2026-11-30:
+  1.3.0's artifacts were unverified, and its changes do not touch the prune).
+- `Network.port` is present in the rendered CRD across that window and beyond:
+  `Instance v2-1 spec.server.networks[].port type=string`, with **266
+  constrained fields** identical at 0.54.1, 0.98.0, 1.0.0 and 1.2.0. The
+  declaration is therefore not version-sensitive inside the run's window, which
+  makes row 2 a question about the wire, not about the schema.
+- The run's pin is digest-checked and the run stops on a different digest. Chart
+  `openstack-nova-operator-kog` **0.1.13** pulls at digest `sha256:bfc730645…`
+  (re-verified 2026-11-30T01:1xZ; the digest is truncated here as it was read).
+
 ## How a lost Lease presents: `/readyz` goes 503, then the pod goes NotReady
 
 Each generated controller holds a Kubernetes **coordination Lease** for leader
