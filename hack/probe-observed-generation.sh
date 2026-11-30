@@ -36,6 +36,10 @@
 #         separately, never as "unexpected value". Outranks VOID: a key that IS
 #         present is a positive observation that no voided arm can undo.
 #       3 VOID: something was not measured; that is NOT a pass.
+#       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
+#         unmarked CR escalating, a log/event mismatch, not fired past the bound). An
+#         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
+#         An unreadable log, a short window or a timeout is VOID (3), never 'did not fire'.
 #
 # Usage: probe-observed-generation.sh <kubeconfig> <context> [namespace]
 #        probe-observed-generation.sh --self-test      (offline, no cluster)
@@ -187,6 +191,153 @@ annotations() {
   printf '%s' "$out"
 }
 
+# ---------------------------------------------------------------------------
+# ESCALATION CAPTURE (oasgen-provider 1.4.0 CreateOutcomeUnresolved). Additive:
+# nothing above this line, and no token or printed line of the status arm,
+# depends on it. PEER-REPORTED, NOT VERIFIED HERE: the reason needs the
+# krateo.io/external-create-pending marker AND age > bound (default 900s; a
+# Starting line printing createOutcomeUnresolvedAfter=0s means TAKE THE DEFAULT,
+# it is not a misconfiguration); the site returns nil, so it surfaces only on a
+# plain 180s resync pass, i.e. in (900,1080]s of marker age; and exactly one
+# Warning event plus one Info transition line are emitted per transition.
+# WHERE EACH FIELD COMES FROM is printed beside it: logs are not status.
+# ---------------------------------------------------------------------------
+ESC_REASON=CreateOutcomeUnresolved
+ESC_DEFAULT_BOUND=900
+ESC_RESYNC=180
+ESC_SLACK=30   # one status write and a clock edge past the last possible pass
+
+# kv <key> <line> -> first value of key in a JSON or logfmt line, else empty.
+kv() { printf '%s\n' "$2" | sed -nE 's/.*(^|[^A-Za-z0-9_])"?'"$1"'"?[:=] *"?([^", }]+)"?.*/\2/p;q'; }
+
+# esc_log_summary <logtext> <crname> -> fields read from the provider's
+# escalation Info line FOR THAT CR. A line counts only if it carries the reason,
+# a pendingAge key AND names the CR (a condition message that merely mentions the
+# reason has no pendingAge key and is not the transition line). No line means
+# n/a, never a value; a line without a key means MISSING (expected, absent).
+esc_log_summary() {
+  local lines n first f v out
+  lines=$(printf '%s\n' "$1" | awk -v n="$2" -v r="$ESC_REASON" 'index($0,r) && index($0,"pendingAge") && $0 ~ ("(^|[^A-Za-z0-9-])" n "([^A-Za-z0-9-]|$)")')
+  if [ -z "$lines" ]; then
+    printf 'logLines=0 pendingSince=n/a pendingAge=n/a bound=n/a'; return
+  fi
+  n=$(printf '%s\n' "$lines" | wc -l | tr -d ' ')
+  first=$(printf '%s\n' "$lines" | sed -n '1p')
+  out="logLines=$n"
+  for f in pendingSince pendingAge bound; do
+    v=$(kv "$f" "$first"); [ -n "$v" ] || v=MISSING
+    out="$out $f=$v"
+  done
+  printf '%s' "$out"
+}
+
+# esc_unattributed <logtext> -> count of escalation-shaped lines naming NO probe
+# CR. If any exist, "0 lines for this CR" proves nothing about that CR.
+esc_unattributed() {
+  printf '%s\n' "$1" | awk -v r="$ESC_REASON" 'index($0,r) && index($0,"pendingAge") && $0 !~ /og-probe-/ {c++} END {print c+0}'
+}
+
+# starting_values <logtext> -> one createOutcomeUnresolvedAfter per Starting line.
+starting_values() {
+  local l v
+  printf '%s\n' "$1" | awk 'index($0,"Starting") && index($0,"createOutcomeUnresolvedAfter")' \
+    | while IFS= read -r l; do v=$(kv createOutcomeUnresolvedAfter "$l"); [ -z "$v" ] || printf '%s\n' "$v"; done
+}
+
+# dur_seconds <go-duration> -> integer seconds, or ? if not a plain h/m/s duration.
+dur_seconds() {
+  case "$1" in ''|*[!0-9hms]*) printf '?'; return ;; esac
+  printf '%s' "$1" | awk '{ s=$0; t=0; ok=1
+    while (length(s)>0) { if (match(s,/^[0-9]+[hms]/)) { v=substr(s,1,RLENGTH-1)+0; u=substr(s,RLENGTH,1); t+=v*(u=="h"?3600:(u=="m"?60:1)); s=substr(s,RLENGTH+1) } else { ok=0; break } }
+    if (ok) print t; else print "?" }'
+}
+
+# esc_bound <starting-value> -> effective bound seconds. 0s / empty = the default.
+esc_bound() {
+  local d
+  [ -n "$1" ] || { printf '%s' "$ESC_DEFAULT_BOUND"; return; }
+  d=$(dur_seconds "$1")
+  if [ "$d" = "?" ]; then printf '?'
+  elif [ "$d" -eq 0 ]; then printf '%s' "$ESC_DEFAULT_BOUND"
+  else printf '%s' "$d"; fi
+}
+
+# esc_age_class <marker-age> <bound> -> past | within | ?   (past = the last
+# possible qualifying resync pass, bound+180s, has gone by with slack)
+esc_age_class() {
+  case "$1$2" in *'?'*) printf '?'; return ;; esac
+  if [ "$1" -gt $(( $2 + ESC_RESYNC + ESC_SLACK )) ]; then printf past; else printf within; fi
+}
+
+# marker_age <json> <now-epoch> -> seconds since the marker's value, or ?
+marker_age() {
+  local v; v=$(jq -r '.metadata.annotations["krateo.io/external-create-pending"] // empty | tostring' <<<"$1" 2>/dev/null) || v=""
+  [ -n "$v" ] || { printf '?'; return; }
+  python3 -I - "$v" "$2" <<'PY' 2>/dev/null || printf '?'
+import sys, re, datetime
+v, now = sys.argv[1], int(sys.argv[2])
+try:
+    if re.fullmatch(r'\d+', v):
+        t = int(v)
+    else:
+        d = datetime.datetime.fromisoformat(v.replace('Z', '+00:00'))
+        if d.tzinfo is None:
+            raise ValueError("no tz")
+        t = int(d.timestamp())
+    print(now - t)
+except Exception:
+    print('?')
+PY
+}
+
+# events_summary <events-json> <crname> -> counts of v1 Events for that CR whose
+# REASON is CreateOutcomeUnresolved. Reason and involvedObject.name only: a
+# message that names the reason is not the reason. `count` is summed, because the
+# API aggregates a repeat into one Event with count=2 and that is a SECOND emission.
+events_summary() {
+  local out
+  out=$(jq -r --arg n "$2" --arg r "$ESC_REASON" 'if (type != "object") or ((.items|type) != "array") then "unreadable" else
+    [.items[] | select(.involvedObject.name == $n)] as $e
+    | ($e | map(select(.reason == $r))) as $x
+    | "reasonEvents=\($x|map(.count // 1)|add // 0) warning=\($x|map(select(.type == "Warning")|(.count // 1))|add // 0) nonWarning=\($x|map(select(.type != "Warning")|(.count // 1))|add // 0) truncated=\($x|map(select((.message // "")|test("\\[truncated")))|length) anyReasonForCR=\($e|length)"
+    end' <<<"$1" 2>/dev/null) || out=""
+  [ -n "$out" ] || out=unreadable
+  printf '%s' "$out"
+}
+
+# esc_judge <marked true|false|?> <nlog> <nevents> <nonwarning> <logs_ok 1|0> <events_ok 1|0> <ageclass>
+# -> PASS:... | FINDING:... | VOID:... ; nlog/nevents are ? when unreadable.
+# A timeout, an unreadable log or a short window is a VOID, never "did not fire".
+esc_judge() {
+  local m="$1" nl="$2" ne="$3" nw="$4" lo="$5" eo="$6" ac="$7" x
+  for x in nl ne nw; do eval "case \"\$$x\" in ''|*[!0-9]*) $x='?' ;; esac"; done
+  case "$m" in true|false) ;; *) printf 'VOID:marker-unreadable'; return ;; esac
+  if [ "$m" = false ]; then
+    if { [ "$nl" != '?' ] && [ "$nl" -gt 0 ]; } || { [ "$ne" != '?' ] && [ "$ne" -gt 0 ]; }; then
+      printf 'FINDING:UNMARKED-ESCALATED(log=%s,events=%s)' "$nl" "$ne"; return
+    fi
+    if [ "$nl" = 0 ] && [ "$ne" = 0 ] && [ "$lo" = 1 ] && [ "$eo" = 1 ]; then printf 'PASS:control-held'
+    else printf 'VOID:control-not-readable'; fi
+    return
+  fi
+  if { [ "$nl" != '?' ] && [ "$nl" -gt 1 ]; } || { [ "$ne" != '?' ] && [ "$ne" -gt 1 ]; }; then
+    printf 'FINDING:DUPLICATE(log=%s,events=%s)' "$nl" "$ne"; return
+  fi
+  if [ "$nw" != '?' ] && [ "$nw" -gt 0 ]; then printf 'FINDING:EVENT-NOT-WARNING(%s)' "$nw"; return; fi
+  if [ "$nl" = 1 ] && [ "$ne" = 1 ]; then printf 'PASS:fired-once'; return; fi
+  if [ "$nl" = 1 ] && [ "$ne" = 0 ] && [ "$eo" = 1 ]; then printf 'FINDING:LOG-WITHOUT-EVENT'; return; fi
+  if [ "$nl" = 0 ] && [ "$ne" = 1 ] && [ "$lo" = 1 ]; then printf 'FINDING:EVENT-WITHOUT-LOG'; return; fi
+  if [ "$nl" = 0 ] && [ "$ne" = 0 ] && [ "$lo" = 1 ] && [ "$eo" = 1 ]; then
+    case "$ac" in
+      past) printf 'FINDING:NOT-FIRED-PAST-BOUND' ;;
+      within) printf 'VOID:window-short(marker younger than bound+resync)' ;;
+      *) printf 'VOID:marker-age-unknown' ;;
+    esac
+    return
+  fi
+  printf 'VOID:capture-not-readable'
+}
+
 # verdict <token>... -> "<rc> <labels>". Findings are separate: a stray 0 is not
 # a stamped generation is not an odd value.
 verdict() {
@@ -306,6 +457,104 @@ self_test() {
   t "annotation: JSON null is unreadable" unreadable "$(annotations 'null')"
   t "annotation: the classifier is untouched by annotations" ABSENT \
     "$(classify "{\"metadata\":{\"annotations\":{\"$M\":\"x\"}},\"status\":{$C}}")"
+
+  # THE ESCALATION CAPTURE. Log parsing, event counting and the per-CR judge.
+  # Fixtures are JSON-shaped and logfmt-shaped lines; the real 1.4.0 line shape
+  # is peer-reported, so the parser accepts both and the arms pin both.
+  local LJ LF
+  LJ='{"level":"info","message":"CreateOutcomeUnresolved","name":"og-probe-instance","pendingSince":"2026-11-30T10:00:00Z","pendingAge":"15m3s","bound":"15m0s"}'
+  LF='INF escalating reason=CreateOutcomeUnresolved name=og-probe-computeflavor pendingSince=2026-11-30T10:00:05Z pendingAge=15m1s bound=15m0s'
+  t "kv: JSON key" "15m3s" "$(kv pendingAge "$LJ")"
+  t "kv: logfmt key" "15m1s" "$(kv pendingAge "$LF")"
+  t "kv: a timestamp value keeps its colons" "2026-11-30T10:00:00Z" "$(kv pendingSince "$LJ")"
+  t "kv: absent key is empty, not a neighbour's value" "" "$(kv nosuchkey "$LJ")"
+  t "log: fields read per CR (JSON)" \
+    'logLines=1 pendingSince=2026-11-30T10:00:00Z pendingAge=15m3s bound=15m0s' \
+    "$(esc_log_summary "$LJ" og-probe-instance)"
+  t "log: fields read per CR (logfmt), each CR its own line" \
+    'logLines=1 pendingSince=2026-11-30T10:00:05Z pendingAge=15m1s bound=15m0s' \
+    "$(esc_log_summary "$LJ"$'\n'"$LF" og-probe-computeflavor)"
+  # THE PARSER MUST BE ABLE TO FAIL: no escalation line, no fabricated pendingAge.
+  local NOESC
+  NOESC='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":"0s"}
+{"level":"error","name":"og-probe-instance","message":"Ready=False reason CreateOutcomeUnknown; later CreateOutcomeUnresolved applies"}
+{"level":"info","name":"og-probe-instance","pendingSince":"2026-11-30T10:00:00Z","message":"observe"}'
+  t "log: NO escalation line -> n/a everywhere, no fabricated pendingAge" \
+    'logLines=0 pendingSince=n/a pendingAge=n/a bound=n/a' "$(esc_log_summary "$NOESC" og-probe-instance)"
+  t "log: empty log -> n/a" 'logLines=0 pendingSince=n/a pendingAge=n/a bound=n/a' "$(esc_log_summary '' og-probe-instance)"
+  t "log: a message naming the reason (no pendingAge key) is NOT the transition line" 0 \
+    "$(esc_log_summary "$NOESC" og-probe-instance | sed -E 's/^logLines=([0-9]+).*/\1/')"
+  t "log: another CR's line is not this CR's" 'logLines=0 pendingSince=n/a pendingAge=n/a bound=n/a' \
+    "$(esc_log_summary "$LJ" og-probe-computekeypair)"
+  t "log: a CR whose name is a PREFIX of another's does not claim its line" 'logLines=0 pendingSince=n/a pendingAge=n/a bound=n/a' \
+    "$(esc_log_summary '{"message":"CreateOutcomeUnresolved","name":"og-probe-ab","pendingAge":"16m"}' og-probe-a)"
+  t "log: two escalation lines are counted as 2" 2 \
+    "$(esc_log_summary "$LJ"$'\n'"$LJ" og-probe-instance | sed -E 's/^logLines=([0-9]+).*/\1/')"
+  t "log: a line missing a key reports MISSING, not n/a" \
+    'logLines=1 pendingSince=MISSING pendingAge=16m bound=MISSING' \
+    "$(esc_log_summary '{"message":"CreateOutcomeUnresolved","name":"og-probe-instance","pendingAge":"16m"}' og-probe-instance)"
+  t "log: escalation-shaped line naming no probe CR is counted unattributed" 1 \
+    "$(esc_unattributed '{"message":"CreateOutcomeUnresolved","pendingAge":"16m"}'$'\n'"$LJ")"
+  t "log: unattributed is 0 when every line names a probe CR" 0 "$(esc_unattributed "$LJ")"
+  t "Starting: 0s is read as 0s" 0s "$(starting_values "$NOESC")"
+  t "Starting: explicit value" "20m" "$(starting_values '{"message":"Starting.","createOutcomeUnresolvedAfter":"20m"}')"
+  t "Starting: a Starting line WITHOUT the key yields nothing (pre-1.4.0 or unreadable)" "" \
+    "$(starting_values '{"message":"Starting.","resync":"3m"}')"
+  t "Starting: the key outside a Starting line is not read" "" "$(starting_values '{"createOutcomeUnresolvedAfter":"1m"}')"
+  t "dur: 15m" 900 "$(dur_seconds 15m)"
+  t "dur: 1h2m3s" 3723 "$(dur_seconds 1h2m3s)"
+  t "dur: 0s" 0 "$(dur_seconds 0s)"
+  t "dur: garbage" '?' "$(dur_seconds '15 minutes')"
+  t "bound: 0s takes the default" 900 "$(esc_bound 0s)"
+  t "bound: empty takes the default" 900 "$(esc_bound '')"
+  t "bound: explicit 20m" 1200 "$(esc_bound 20m)"
+  t "bound: unparseable is ?" '?' "$(esc_bound weird)"
+  t "age: 1100 vs 900 is within (last pass is 1080, plus slack 30)" within "$(esc_age_class 1100 900)"
+  t "age: 1111 vs 900 is past" past "$(esc_age_class 1111 900)"
+  t "age: unknown marker age is ?" '?' "$(esc_age_class '?' 900)"
+  t "marker age: epoch" 100 "$(marker_age '{"metadata":{"annotations":{"krateo.io/external-create-pending":"1000"}}}' 1100)"
+  t "marker age: RFC3339" 60 "$(marker_age '{"metadata":{"annotations":{"krateo.io/external-create-pending":"2026-01-01T00:00:00Z"}}}' 1767225660)"
+  t "marker age: garbage value is ?" '?' "$(marker_age '{"metadata":{"annotations":{"krateo.io/external-create-pending":"soon"}}}' 1100)"
+  t "marker age: no marker is ?" '?' "$(marker_age '{"metadata":{"annotations":{}}}' 1100)"
+
+  # EVENTS. Reason and involvedObject.name only; count is summed.
+  local EV
+  EV='{"items":[
+   {"involvedObject":{"name":"og-probe-instance"},"reason":"CreateOutcomeUnresolved","type":"Warning","count":1,"message":"x"},
+   {"involvedObject":{"name":"og-probe-computeflavor"},"reason":"CreateOutcomeUnresolved","type":"Warning","count":2,"message":"y [truncated…]"},
+   {"involvedObject":{"name":"og-probe-computekeypair"},"reason":"CreateOutcomeUnresolved","type":"Normal","message":"z"},
+   {"involvedObject":{"name":"og-probe-computequota"},"reason":"ReconcileError","type":"Warning","message":"names CreateOutcomeUnresolved in text"}]}'
+  t "events: one Warning" 'reasonEvents=1 warning=1 nonWarning=0 truncated=0 anyReasonForCR=1' "$(events_summary "$EV" og-probe-instance)"
+  t "events: an aggregated count=2 is TWO emissions, and [truncated is seen" \
+    'reasonEvents=2 warning=2 nonWarning=0 truncated=1 anyReasonForCR=1' "$(events_summary "$EV" og-probe-computeflavor)"
+  t "events: a Normal-typed one is nonWarning (count defaults to 1)" \
+    'reasonEvents=1 warning=0 nonWarning=1 truncated=0 anyReasonForCR=1' "$(events_summary "$EV" og-probe-computekeypair)"
+  t "events: a MESSAGE naming the reason is not the reason" \
+    'reasonEvents=0 warning=0 nonWarning=0 truncated=0 anyReasonForCR=1' "$(events_summary "$EV" og-probe-computequota)"
+  t "events: a CR with no events reads zero, not unreadable" \
+    'reasonEvents=0 warning=0 nonWarning=0 truncated=0 anyReasonForCR=0' "$(events_summary "$EV" og-probe-computeaggregate)"
+  t "events: non-JSON is unreadable" unreadable "$(events_summary 'Error from server' og-probe-instance)"
+  t "events: JSON without items is unreadable" unreadable "$(events_summary '{"kind":"Status"}' og-probe-instance)"
+
+  # THE JUDGE: the negative control is an ASSERTION that can PASS or FIND.
+  t "judge: unmarked, nothing logged or evented, capture readable -> PASS" PASS:control-held "$(esc_judge false 0 0 0 1 1 past)"
+  t "judge: unmarked CR escalated in the log -> FINDING" 'FINDING:UNMARKED-ESCALATED(log=1,events=0)' "$(esc_judge false 1 0 0 1 1 past)"
+  t "judge: unmarked CR escalated as an event -> FINDING" 'FINDING:UNMARKED-ESCALATED(log=0,events=1)' "$(esc_judge false 0 1 0 1 1 past)"
+  t "judge: unmarked, logs unreadable -> VOID, never PASS" VOID:control-not-readable "$(esc_judge false 0 0 0 0 1 past)"
+  t "judge: unmarked, events unreadable -> VOID, never PASS" VOID:control-not-readable "$(esc_judge false 0 '?' 0 1 0 past)"
+  t "judge: marked, one log line and one Warning -> PASS" PASS:fired-once "$(esc_judge true 1 1 0 1 1 past)"
+  t "judge: marked, 2 log lines -> DUPLICATE finding" 'FINDING:DUPLICATE(log=2,events=1)' "$(esc_judge true 2 1 0 1 1 past)"
+  t "judge: marked, 2 events -> DUPLICATE finding" 'FINDING:DUPLICATE(log=1,events=2)' "$(esc_judge true 1 2 0 1 1 past)"
+  t "judge: marked, a non-Warning event -> finding" 'FINDING:EVENT-NOT-WARNING(1)' "$(esc_judge true 1 1 1 1 1 past)"
+  t "judge: marked, log without event -> finding" FINDING:LOG-WITHOUT-EVENT "$(esc_judge true 1 0 0 1 1 past)"
+  t "judge: marked, event without log -> finding" FINDING:EVENT-WITHOUT-LOG "$(esc_judge true 0 1 0 1 1 past)"
+  t "judge: marked, event but logs not attributable -> VOID, not a mismatch" VOID:capture-not-readable "$(esc_judge true 0 1 0 0 1 past)"
+  t "judge: marked, nothing, readable, PAST the bound -> NOT-FIRED finding" FINDING:NOT-FIRED-PAST-BOUND "$(esc_judge true 0 0 0 1 1 past)"
+  t "judge: marked, nothing, window still SHORT -> VOID (a timeout/short window is not 'did not fire')" \
+    'VOID:window-short(marker younger than bound+resync)' "$(esc_judge true 0 0 0 1 1 within)"
+  t "judge: marked, nothing, age unknown -> VOID" VOID:marker-age-unknown "$(esc_judge true 0 0 0 1 1 '?')"
+  t "judge: marked, nothing, capture unreadable -> VOID even past the bound" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past)"
+  t "judge: marker unreadable -> VOID" VOID:marker-unreadable "$(esc_judge '?' 0 0 0 1 1 past)"
 
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
@@ -441,6 +690,85 @@ while IFS= read -r k; do
   K -n "$NS" get "${k,,}.${GROUP}" "$n" -o json 2>/dev/null | jq '{metadata: {name: .metadata.name, uid: .metadata.uid, generation: .metadata.generation}, spec, status}' || echo unreadable
 done < <(kinds)
 
+say "escalation capture: provider logs and v1 Events for reason ${ESC_REASON} (oasgen-provider >= 1.4.0)"
+printf '  Peer-reported expectation: marker + age > bound (default %ss) -> first qualifying resync pass lands in (%s,%s]s of marker age;\n' \
+  "$ESC_DEFAULT_BOUND" "$ESC_DEFAULT_BOUND" "$((ESC_DEFAULT_BOUND + ESC_RESYNC))"
+printf '  exactly ONE Warning event and ONE Info transition line per CR; the unmarked CRs must NOT escalate.\n'
+printf '  (the transition line and the escalation Info line are read as the same line: reason + pendingAge key + the CR name)\n'
+ESC_TOK=()
+logdir=$(mktemp -d)
+logs_ok=1; starting_all=""; ndeploy=0
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  ndeploy=$((ndeploy+1))
+  lf="$logdir/$(printf '%s' "$d" | tr '/' '_').log"
+  K -n "$NS" logs "$d" --all-containers --tail=-1 > "$lf" 2>&1
+  lrc=$?
+  [ "$lrc" -eq 0 ] || logs_ok=0
+  printf '  log source: %-52s rc=%s bytes=%s\n' "$d" "$lrc" "$(wc -c < "$lf" | tr -d ' ')"
+  sv=$(starting_values "$(cat "$lf")")
+  [ -z "$sv" ] || starting_all="$starting_all$sv"$'\n'
+  [ -z "$sv" ] || printf '    Starting line, createOutcomeUnresolvedAfter=%s  (from the Starting. log line of %s)\n' "$(printf '%s' "$sv" | tr '\n' ',')" "$d"
+done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+[ "$ndeploy" -gt 0 ] || { logs_ok=0; echo "  no deployments listed in $NS: no logs to read"; }
+LOGALL=$(cat "$logdir"/*.log 2>/dev/null || true)
+START_VAL=$(printf '%s' "$starting_all" | sed -n '1p')
+START_DISTINCT=$(printf '%s' "$starting_all" | sort -u | grep -c . || true)
+if [ -z "$START_VAL" ]; then
+  logs_ok=0
+  printf '  createOutcomeUnresolvedAfter: NOT PRINTED by any Starting line -> VOID (oasgen < 1.4.0, or the Starting line was not read; the log reader is unproven)\n'
+  ESC_TOK+=("VOID:no-starting-line")
+else
+  case "$START_VAL" in
+    0s) printf '  createOutcomeUnresolvedAfter=0s  -> 0s means TAKE THE DEFAULT (%ss). This is correct and is NOT a misconfiguration or a finding.\n' "$ESC_DEFAULT_BOUND" ;;
+    *)  printf '  createOutcomeUnresolvedAfter=%s  -> explicit bound, not the default\n' "$START_VAL" ;;
+  esac
+  [ "$START_DISTINCT" -le 1 ] || printf '  note: %s different createOutcomeUnresolvedAfter values across controllers; the first is used for the bound\n' "$START_DISTINCT"
+fi
+BOUND=$(esc_bound "$START_VAL")
+UNATTR=$(esc_unattributed "$LOGALL")
+if [ "$UNATTR" -gt 0 ]; then
+  logs_ok=0
+  printf '  %s escalation-shaped log line(s) name NO probe CR: per-CR log counts cannot be trusted -> log-based verdicts VOID\n' "$UNATTR"
+fi
+[ "$logs_ok" -eq 1 ] && printf '  log reader: every deployment log read (rc=0), a Starting line carrying the key was seen, no unattributed lines\n'
+
+evf="$logdir/events.json"
+K -n "$NS" get events -o json > "$evf" 2>/dev/null
+erc=$?
+EVJSON=$(cat "$evf")
+events_ok=0
+[ "$erc" -eq 0 ] && jq -e '(.items|type)=="array"' >/dev/null 2>&1 <<<"$EVJSON" && events_ok=1
+printf '  event source: kubectl get events -n %s -o json   rc=%s readable=%s\n' "$NS" "$erc" "$events_ok"
+
+NOW=$(date +%s)
+n_marked=0; n_unmarked=0; ctl_tok=()
+printf '  bound used for marker-age classification: %ss (+%ss resync +%ss slack)\n' "$BOUND" "$ESC_RESYNC" "$ESC_SLACK"
+while IFS= read -r k; do
+  n=$(cr_name "$k")
+  jc=$(K -n "$NS" get "${k,,}.${GROUP}" "$n" -o json 2>/dev/null || true)
+  ann=$(annotations "$jc")
+  mk=$(kv marker "$ann"); [ "$ann" != unreadable ] || mk='?'
+  rr=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].reason) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
+  age=$(marker_age "$jc" "$NOW")
+  ac=$(esc_age_class "$age" "$BOUND")
+  ls=$(esc_log_summary "$LOGALL" "$n")
+  nl=$(kv logLines "$ls")
+  if [ "$events_ok" -eq 1 ]; then es=$(events_summary "$EVJSON" "$n"); else es=unreadable; fi
+  if [ "$es" = unreadable ]; then ne='?'; nw='?'; eo=0
+  else ne=$(( $(kv warning "$es") + $(kv nonWarning "$es") )); nw=$(kv nonWarning "$es"); eo=1; fi
+  judge=$(esc_judge "$mk" "$nl" "$ne" "$nw" "$logs_ok" "$eo" "$ac")
+  case "$mk" in true) n_marked=$((n_marked+1)) ;; false) n_unmarked=$((n_unmarked+1)); ctl_tok+=("$judge") ;; esac
+  ESC_TOK+=("$judge")
+  printf '  %-34s marker=%s (from metadata.annotations) markerAge=%s(s) class=%s readyReason=%s (from status.conditions)\n' "$k/$n" "$mk" "$age" "$ac" "$rr"
+  printf '  %-34s   provider log:  %s   (from the escalation Info line)\n' "" "$ls"
+  printf '  %-34s   v1 Events:     %s   (reason match, not message)\n' "" "$es"
+  [ "${nl:-0}" -le 1 ] 2>/dev/null || printf '  %-34s   FINDING: %s Info transition lines for one CR (expected exactly 1)\n' "" "$nl"
+  [ "$eo" -eq 0 ] || [ "$ne" -le 1 ] || printf '  %-34s   FINDING: %s Warning events for one CR (expected exactly 1)\n' "" "$ne"
+  printf '  %-34s   judge: %s\n' "" "$judge"
+done < <(kinds)
+printf '  fleet shape read: marked=%s unmarked=%s (peer-reported expectation 4 and 2; a different shape is reported, not asserted)\n' "$n_marked" "$n_unmarked"
+
 say "VERDICT"
 v=$(verdict "${tokens[@]}")
 rc=${v%% *}; labels=${v#* }
@@ -450,4 +778,43 @@ case "$rc" in
   1) bad "FINDING: $labels on a CR that NEVER converged (Ready!=True). A stamped generation falsifies the convergence gate on the main Observe path; a literal 0 is a stray write. These are different defects -- read the table above for which Kind." ;;
   *) printf '\033[33mVOID: %s -- nothing concluded, and this is NOT a pass.\033[0m\n' "$labels" >&2 ;;
 esac
-exit "$rc"
+say "ESCALATION VERDICT"
+esc_f=0; esc_v=0; esc_p=0
+for t in "${ESC_TOK[@]}"; do
+  case "$t" in FINDING:*) esc_f=$((esc_f+1)); printf '  FINDING: %s\n' "$t" ;; VOID:*) esc_v=$((esc_v+1)); printf '  VOID: %s\n' "$t" ;; PASS:*) esc_p=$((esc_p+1)) ;; esac
+done
+if [ "$n_unmarked" -eq 0 ]; then
+  printf '  NEGATIVE CONTROL (unmarked CRs must not escalate): VOID -- no unmarked CR was read, so there is no control; nothing is asserted\n' >&2
+  esc_v=$((esc_v+1))
+else
+  ctl_f=0; ctl_p=0
+  for t in "${ctl_tok[@]}"; do case "$t" in FINDING:*) ctl_f=$((ctl_f+1)) ;; PASS:*) ctl_p=$((ctl_p+1)) ;; esac; done
+  if [ "$ctl_f" -gt 0 ]; then
+    bad "NEGATIVE CONTROL (unmarked CRs must not escalate): FINDING -- $ctl_f of $n_unmarked unmarked CR(s) ESCALATED; the guard that returns false on a zero marker did not hold."
+  elif [ "$ctl_p" -eq "$n_unmarked" ]; then
+    ok "NEGATIVE CONTROL (unmarked CRs must not escalate): PASS -- $ctl_p of $n_unmarked unmarked CR(s): 0 transition lines, 0 events, with the log and event readers proven."
+  else
+    printf '  NEGATIVE CONTROL (unmarked CRs must not escalate): VOID -- %s of %s unmarked CR(s) could be asserted; the rest were not readable\n' "$ctl_p" "$n_unmarked" >&2
+  fi
+fi
+printf '  per-CR judgements: PASS=%s FINDING=%s VOID=%s\n' "$esc_p" "$esc_f" "$esc_v"
+if [ "$esc_f" -gt 0 ]; then esc_rc=4; elif [ "$esc_v" -gt 0 ]; then esc_rc=3; else esc_rc=0; fi
+# A window too short for the escalation to be POSSIBLE is declared, printed as VOID,
+# and kept out of the exit code: the status arm's result must stay comparable with
+# earlier runs. It is never read as "did not fire". Findings still count.
+if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK )) ]; then
+  printf '\033[33mESCALATION NOT ASSESSED: PROBE_WINDOW=%s < %s (default bound + one resync + slack). VOID by design for this window; it does not change the exit code and is NOT "did not fire". Dispatch with window >= 1300 to measure it.\033[0m\n' \
+    "$WINDOW" "$(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK ))" >&2
+  esc_rc=0; esc_short=1
+else esc_short=0; fi
+case "$esc_rc" in
+  0) [ "$esc_short" -eq 1 ] || ok "escalation: every judgement PASS (marked CRs fired exactly once, unmarked CRs did not)" ;;
+  4) bad "escalation FINDING (exit 4, separate from the observedGeneration exit 1)" ;;
+  *) printf '\033[33mVOID: escalation not (fully) measured -- NOT a pass, and NOT "the reason did not fire".\033[0m\n' >&2 ;;
+esac
+# Findings outrank voids, status or escalation; the status finding keeps exit 1.
+if [ "$rc" -eq 1 ]; then final=1
+elif [ "$esc_rc" -eq 4 ]; then final=4
+elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ]; then final=3
+else final=0; fi
+exit "$final"

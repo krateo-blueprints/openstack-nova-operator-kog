@@ -41,7 +41,7 @@ on:
         required: false
         default: "1.3.0"
       window:
-        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0)."
+        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0). To observe the oasgen 1.4.0 CreateOutcomeUnresolved escalation use >= 1300 (bound 900s + a 180s resync pass + slack); a shorter window reports it as VOID, never as 'did not fire'."
         required: false
         default: "300"
 
@@ -54,7 +54,11 @@ env:
 jobs:
   observed-generation:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # 60, not 40: kind setup plus two --wait helm installs plus a ~1300s window
+    # for the escalation capture. The probe step below carries its own `timeout`
+    # BELOW this ceiling, so a hang surfaces as VOID (exit 3) from the case
+    # statement and not as a cancelled job that reads as "the reason did not fire".
+    timeout-minutes: 60
     env:
       OASGEN_VERSION: ${{ inputs.oasgen }}
       PROBE_WINDOW: ${{ inputs.window }}
@@ -124,11 +128,14 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
-          bash hack/probe-observed-generation.sh "$HOME/.kube/config" kind-ogprobe "$NS" || rc=$?
+          # Budget: the window plus 20 minutes of readings; under the job's 60.
+          timeout "$(( PROBE_WINDOW + 1200 ))" bash hack/probe-observed-generation.sh "$HOME/.kube/config" kind-ogprobe "$NS" || rc=$?
           case "$rc" in
             0) echo "::notice::ABSENT everywhere at oasgen $OASGEN_VERSION, control holding: the gate held and nothing wrote a literal 0" ;;
             1) echo "::error::FINDING -- observedGeneration is PRESENT on a CR that never converged. LITERAL-ZERO and STAMPED are different defects; read the table." ;;
             3) echo "::error::VOID -- a control or precondition failed, so nothing was measured. That is not a pass." ;;
+            4) echo "::error::FINDING -- oasgen 1.4.0 CreateOutcomeUnresolved escalation: a duplicate, an unmarked CR escalating, a log/event mismatch, or not fired past the bound. observedGeneration itself was NOT a finding (that is exit 1). Read the escalation table." ;;
+            124) echo "::error::VOID -- the probe hit its time budget, so nothing was concluded. This is NOT 'the reason did not fire'."; rc=3 ;;
             *) echo "::error::unexpected exit $rc" ;;
           esac
           exit "$rc"
