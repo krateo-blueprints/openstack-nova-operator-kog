@@ -157,7 +157,7 @@ jobs:
       # shimmed to log and fail (controls: the shim records a call, and the sandbox blocks a real request): exit 0 and
       # ZERO shim calls for all nine, about 1.2 s together. The cloud and cluster paths of the arms that own them are
       # untouched. THIS STEP IS THE FIRST UBUNTU EXECUTION OF ALL NINE; a difference from the laptop is a finding.
-      - name: offline self-tests of the apiKey, probe and upstream-watch scripts (ten scripts)
+      - name: offline self-tests of the apiKey, probe and upstream-watch scripts (eleven scripts)
         run: |
           set -euo pipefail
           bash hack/apikey-arm-lib.sh --self-test
@@ -170,6 +170,7 @@ jobs:
           bash hack/probe-volume-attachment-mapping.sh --self-test
           python3 hack/resolve-upstream-oasgen.py --self-test
           python3 hack/upstream-watch-report.py --self-test
+          python3 hack/drift-empty-arm.py --self-test
 
       # assert-release-cd.py REFUSES A BAD RELEASE ASSET, and until its --self-test existed its only execution was
       # released.yaml, after a release, against the asset already published: the one moment a wrong assertion (one that

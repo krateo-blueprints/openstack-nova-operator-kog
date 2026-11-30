@@ -17,6 +17,8 @@ move, the measurement does not):
   (line 42) and driftLatched(repeats) = repeats >= maxDriftRepeats (line 163). THE COUNTER
   COUNTS CHECKS, NOT WRITES (restResources.go line 954 says so), so writes are bounded
   ABOVE by five. This script never asserts "five writes"; it asserts 1..5.
+  drift.go:154-158 words the condition as "drift check %d of %d", also a CHECK count: an operator
+  can legitimately see "drift check 4 of 5" beside fewer than four writes. Not a discrepancy.
 
 THE FOUR ARMS (all four against ONE request-logging stand-in, `mock`, in-cluster):
   subject-a  ComputeQuota        GET answers {"quota_set": {}}      has an update verb
