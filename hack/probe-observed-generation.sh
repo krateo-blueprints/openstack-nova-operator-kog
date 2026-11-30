@@ -42,7 +42,7 @@
 #         the token, so it can only ADD to what the real canary looks for. Exit 5 is its
 #         EXPECTED outcome; it can never exit 0 and is NEVER evidence that no credential
 #         leaked. A target that never appears is VOID (3), not clean.
-#       6 ERROR-FIELD finding: an existence-ANSWERABLE kind (cluster ExistenceAnswerable=True) was logged
+#       6 ERROR-FIELD finding: an existence-ANSWERABLE kind (RestDefinition ExistenceAnswerable=True) was logged
 #         "and never will" with a 'getting REST client info' error. Own verdict, never NOT-FIRED-PAST-BOUND.
 #         Ranks below 1 and 4, above 5 and VOID. The COUNT reading beside it never sets an exit code.
 #       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
@@ -400,6 +400,63 @@ esc_age_class() {
   if [ "$1" -gt $(( $2 + ESC_RESYNC + ESC_SLACK )) ]; then printf past; else printf within; fi
 }
 
+# create_state <CR json> -> incomplete | complete | no-pending | unparseable(<keys>) | unreadable
+# THE REAL PREDICATE, not presence. unstructured-runtime v1.38.1 pkg/meta/meta.go:307-322
+# (verified): ExternalCreateIncomplete(o) = pending is set AND pending is STRICTLY NEWER than
+# max(succeeded, failed, not-requested). The -pending annotation is NOT removed on a normal
+# successful create (the only removal is in worker.go's recovery else-branch), so a CR whose
+# create SUCCEEDED still carries it: "marker present" is NOT "create incomplete".
+#   incomplete   pending > max(the other three); an absent one counts as the zero time
+#   complete     pending is set and is <= the newest of the other three (a tie is COMPLETE)
+#   no-pending   no -pending annotation: creation never started, so not incomplete
+#   unparseable  a PRESENT value is not RFC3339 (Go would read it as the zero time and say
+#                "not incomplete"; we say VOID for that CR instead, never either answer)
+# Keys are the AnnotationKeyExternalCreate* constants from meta.go:29,38,43,52.
+create_state() {
+  printf '%s\n' "$1" | python3 -I -c '
+import json, re, sys
+from datetime import datetime
+P = "krateo.io/external-create-pending"
+OTHERS = ("krateo.io/external-create-succeeded", "krateo.io/external-create-failed", "krateo.io/external-create-not-requested")
+RX = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$")
+def ts(v):
+    if not isinstance(v, str):
+        return None
+    m = RX.match(v)
+    if not m:
+        return None
+    frac = (m.group(2) or "")[:7]
+    zone = "+00:00" if m.group(3) == "Z" else m.group(3)
+    try:
+        return datetime.fromisoformat(m.group(1) + frac + zone)
+    except ValueError:
+        return None
+try:
+    d = json.load(sys.stdin)
+    md = d.get("metadata")
+    if not isinstance(d, dict) or not isinstance(md, dict):
+        raise ValueError("shape")
+    a = md.get("annotations")
+    if a is None:
+        a = {}
+    if not isinstance(a, dict):
+        raise ValueError("annotations")
+    if P not in a:
+        print("no-pending"); sys.exit(0)
+    bad = [k for k in (P,) + OTHERS if k in a and ts(a[k]) is None]
+    if bad:
+        print("unparseable(%s)" % ",".join(k.rsplit("/", 1)[1] for k in bad)); sys.exit(0)
+    others = [ts(a[k]) for k in OTHERS if k in a]
+    print("incomplete" if not others or ts(a[P]) > max(others) else "complete")
+except SystemExit:
+    raise
+except Exception:
+    print("unreadable")
+'
+}
+# create_mk <create_state> -> true | false | ?   (the token esc_judge consumes)
+create_mk() { case "$1" in incomplete) printf true ;; complete|no-pending) printf false ;; *) printf '?' ;; esac; }
+
 # marker_age <json> <now-epoch> -> seconds since the marker's value, or ?
 marker_age() {
   local v; v=$(jq -r '.metadata.annotations["krateo.io/external-create-pending"] // empty | tostring' <<<"$1" 2>/dev/null) || v=""
@@ -518,8 +575,10 @@ esc_judge() {
 #      ExistenceAnswerable condition is status "True". That kind's existence CAN be
 #      read, so "and never will" on it means upstream's permanent marking is too broad
 #      -- a defect in upstream's fix. The answerable set is DERIVED FROM THE CLUSTER
-#      (each CR's ExistenceAnswerable condition), never named here. A CR with no such
-#      condition contributes VOID, never "absent".
+#      (each kind's RestDefinition ExistenceAnswerable condition -- NOT the CR's, which
+#      never carries it), never named here. A kind whose RestDefinition has no such
+#      condition contributes VOID, never "absent". An EMPTY answerable set is VOID too
+#      (answerable-set-empty): the check had nothing to catch, so it was not performed.
 #   CONTROL: at least one "and never will" line with an error field. Zero such lines
 #   voids BOTH readings (the field reader may be dead); it never prints 0.
 # A line is attributed to a kind by the exact CR name (bounded by non-name chars) in
@@ -597,12 +656,17 @@ unk = [k for k, st, _ in kinds if st == "unknown"]
 nans = [k for k, st, _ in kinds if st == "answerable"]
 if bad:
     print("ABSENT\tFINDING:ANSWERABLE-KIND-MARKED-UNANSWERABLE(%s)" % ",".join("%s=%d" % b for b in bad))
+elif not nans:
+    # EMPTY-POPULATION GUARD. The check is "no answerable kind may be marked unanswerable"; with
+    # no answerable kind there is nothing it could have caught, so it was NOT performed. This is
+    # VOID, never PASS and never "absent". (The derivation used to read the CR, which never
+    # carries this condition, so the set was empty on every run: pass-by-construction closed.)
+    print("ABSENT\tVOID:answerable-set-empty(answerable=0,unanswerable=%d,unknown=%d)-the-check-was-not-performed" % (
+        sum(1 for _, st, _ in kinds if st == "unanswerable"), len(unk)))
 elif unk:
     print("ABSENT\tVOID:no-ExistenceAnswerable-condition-on(%s)" % ",".join(unk))
 elif unattr:
     print("ABSENT\tVOID:%d-qualifying-line(s)-name-no-probe-CR" % unattr)
-elif not nans:
-    print("ABSENT\tVOID:no-kind-reports-ExistenceAnswerable=True(nothing-to-be-absent)")
 else:
     print("ABSENT\tPASS:none-of(%s)-named" % ",".join(nans))
 ' <<<"$1"
@@ -614,17 +678,36 @@ ni_token() { printf '%s\n' "$1" | awk -F"$NI_TAB" -v w="$2" '$1==w {print $2; ex
 # ni_rc <ABSENT token> -> 6 FINDING | 3 VOID | 0 PASS. The COUNT reading never sets an
 # exit code; a control VOID reaches here because the ABSENT token carries it too.
 ni_rc() { case "$1" in FINDING:*) printf 6 ;; PASS:*) printf 0 ;; *) printf 3 ;; esac; }
-# ni_answerability <CR json> -> True|False|missing (the ExistenceAnswerable condition's status).
-ni_answerability() {
-  printf '%s\n' "$1" | python3 -I -c '
-import json, sys
+# ni_rd_answerability <RestDefinition list JSON> <Kind> -> True | False | absent | unreadable | no-restdefinition
+# ExistenceAnswerable is a condition on the RestDefinition (oasgen-provider
+# go/oasgen-provider/internal/controllers/restdefinition/unanswerable_existence.go: type declared :43,
+# set :157 False / :176 True; existenceConditionFor takes the *RestDefinition*), NEVER on a generated
+# kind's CR. Reading it off the CR is always "missing". The RestDefinition for a kind is the item
+# whose spec.resource.kind equals it. Each non-True/False state is its own word:
+#   absent             the RD is readable and carries no ExistenceAnswerable condition
+#   unreadable         the list, the item or its status.conditions cannot be read as such
+#   no-restdefinition  the list is readable but no RD has that kind (or more than one does)
+ni_rd_answerability() {
+  NI_KIND="$2" python3 -I -c '
+import json, os, sys
 try:
     d = json.load(sys.stdin)
-    c = [x for x in (d.get("status") or {}).get("conditions") or [] if isinstance(x, dict) and x.get("type") == "ExistenceAnswerable"]
-    print(c[0].get("status") if c and c[0].get("status") in ("True", "False") else "missing")
+    items = d.get("items") if isinstance(d, dict) else None
+    if not isinstance(items, list):
+        print("unreadable"); sys.exit(0)
+    rds = [i for i in items if isinstance(i, dict) and ((i.get("spec") or {}).get("resource") or {}).get("kind") == os.environ["NI_KIND"]]
+    if len(rds) != 1:
+        print("no-restdefinition"); sys.exit(0)
+    conds = (rds[0].get("status") or {}).get("conditions")
+    if not isinstance(conds, list):
+        print("unreadable"); sys.exit(0)
+    c = [x for x in conds if isinstance(x, dict) and x.get("type") == "ExistenceAnswerable"]
+    print(c[0].get("status") if c and c[0].get("status") in ("True", "False") else ("absent" if not c else "unreadable"))
+except SystemExit:
+    raise
 except Exception:
-    print("missing")
-'
+    print("unreadable")
+' <<<"$1"
 }
 
 # starting_debug <logtext> -> the `debug` value of each Starting line (true|false).
@@ -1153,7 +1236,7 @@ og-probe-a is first on this line
     "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH")" COUNT)"
   t "ni: CR with NO ExistenceAnswerable condition -> VOID for that CR (neither answerable nor unanswerable)" \
     "VOID:no-ExistenceAnswerable-condition-on(ComputeVolumeAttachment)" \
-    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" $'Instance=False=og-probe-instance\nComputeVolumeAttachment=missing=og-probe-computevolumeattachment')" ABSENT)"
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" $'Instance=True=og-probe-instance\nComputeVolumeAttachment=missing=og-probe-computevolumeattachment')" ABSENT)"
   t "ni: ... and a finding still outranks that VOID" "FINDING" \
     "$(ni_token "$(ni_read "$(ni_line "$NI_A" "$NI_REST")" $'Instance=missing=og-probe-instance\nComputeVolumeAttachment=True=og-probe-computevolumeattachment')" ABSENT | cut -d: -f1)"
   t "ni: no kind reports ExistenceAnswerable=True -> VOID (nothing could have failed), not PASS" "VOID" \
@@ -1169,8 +1252,63 @@ og-probe-a is first on this line
   t "ni: COUNT and ABSENT stay distinct tokens (OBSERVED vs PASS/FINDING/VOID)" "OBSERVED PASS" \
     "$(r=$(ni_read "$(ni_line "$NI_U" "$NI_REST")" "$NI_SPEC_BOTH"); printf '%s %s' "$(ni_token "$r" COUNT | cut -d: -f1)" "$(ni_token "$r" ABSENT | cut -d: -f1)")"
   t "ni_rc: FINDING 6, PASS 0, VOID 3, anything else 3" "6 0 3 3" "$(ni_rc FINDING:x) $(ni_rc PASS:x) $(ni_rc VOID:x) $(ni_rc '')"
-  t "ni_answerability: True / False / absent condition / garbage" "True False missing missing" \
-    "$(ni_answerability '{"status":{"conditions":[{"type":"ExistenceAnswerable","status":"True"}]}}') $(ni_answerability '{"status":{"conditions":[{"type":"ExistenceAnswerable","status":"False"}]}}') $(ni_answerability '{"status":{"conditions":[{"type":"Ready","status":"True"}]}}') $(ni_answerability 'nope')"
+  # ERROR 2: ExistenceAnswerable is read from the RESTDEFINITION for the kind, never from the CR.
+  RDJ() { printf '{"items":[{"spec":{"resource":{"kind":"ComputeVolumeAttachment"}},"status":{"conditions":%s}}]}' "$1"; }
+  t "ni_rd_answerability: RD condition True" True \
+    "$(ni_rd_answerability "$(RDJ '[{"type":"ExistenceAnswerable","status":"True"}]')" ComputeVolumeAttachment)"
+  t "ni_rd_answerability: RD condition False" False \
+    "$(ni_rd_answerability "$(RDJ '[{"type":"ExistenceAnswerable","status":"False"}]')" ComputeVolumeAttachment)"
+  t "ni_rd_answerability: RD readable, condition ABSENT" absent \
+    "$(ni_rd_answerability "$(RDJ '[{"type":"Ready","status":"True"}]')" ComputeVolumeAttachment)"
+  t "ni_rd_answerability: RD status.conditions UNREADABLE (not a list)" unreadable \
+    "$(ni_rd_answerability "$(RDJ '"x"')" ComputeVolumeAttachment)"
+  t "ni_rd_answerability: the list itself is garbage / empty -> unreadable" "unreadable unreadable" \
+    "$(ni_rd_answerability 'nope' ComputeVolumeAttachment) $(ni_rd_answerability '' ComputeVolumeAttachment)"
+  t "ni_rd_answerability: no RD for that kind -> no-restdefinition" no-restdefinition \
+    "$(ni_rd_answerability "$(RDJ '[{"type":"ExistenceAnswerable","status":"True"}]')" Instance)"
+  t "ni_rd_answerability: a status other than True/False on the condition is unreadable, not a state" unreadable \
+    "$(ni_rd_answerability "$(RDJ '[{"type":"ExistenceAnswerable","status":"Unknown"}]')" ComputeVolumeAttachment)"
+  # ERROR 3: THE ARM THAT CLOSES THE PASS-BY-CONSTRUCTION. An empty answerable set is VOID.
+  t "ni: EMPTY ANSWERABLE SET (every kind unknown) -> VOID answerable-set-empty, never PASS, exit 3" \
+    "VOID:answerable-set-empty(answerable=0,unanswerable=0,unknown=2)-the-check-was-not-performed 3" \
+    "$(r=$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" $'Instance=absent=og-probe-instance\nComputeVolumeAttachment=unreadable=og-probe-computevolumeattachment'); a=$(ni_token "$r" ABSENT); printf '%s %s' "$a" "$(ni_rc "$a")")"
+  t "ni: EMPTY ANSWERABLE SET (every kind False) -> VOID answerable-set-empty, never PASS" \
+    "VOID:answerable-set-empty(answerable=0,unanswerable=2,unknown=0)-the-check-was-not-performed" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" $'Instance=False=og-probe-instance\nComputeVolumeAttachment=False=og-probe-computevolumeattachment')" ABSENT)"
+  t "ni: an EMPTY spec (nothing derived at all) -> VOID, even with a clean log" "VOID" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" '')" ABSENT | cut -d: -f1)"
+
+  # ERROR 1: create_state is a TIMESTAMP COMPARISON (meta.go:307-322), not presence.
+  CS_P=krateo.io/external-create-pending; CS_S=krateo.io/external-create-succeeded
+  CS_F=krateo.io/external-create-failed; CS_N=krateo.io/external-create-not-requested
+  cs() { create_state "{\"metadata\":{\"annotations\":{$1}}}"; }
+  t "create_state: pending only -> incomplete" incomplete "$(cs "\"$CS_P\":\"2026-11-30T10:00:00Z\"")"
+  t "create_state: pending OLDER than succeeded -> COMPLETE (the case presence got wrong)" complete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:00Z\",\"$CS_S\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: pending older than failed -> complete" complete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:00Z\",\"$CS_F\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: pending older than not-requested -> complete" complete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:00Z\",\"$CS_N\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: pending NEWER than succeeded (a re-create) -> incomplete" incomplete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:09Z\",\"$CS_S\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: a TIE is complete (strictly newer, as meta.go says)" complete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:05Z\",\"$CS_S\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: newest of three others decides (pending beats two, loses to the third)" complete \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:05Z\",\"$CS_S\":\"2026-11-30T10:00:01Z\",\"$CS_F\":\"2026-11-30T10:00:02Z\",\"$CS_N\":\"2026-11-30T10:00:09Z\"")"
+  t "create_state: offsets are compared as INSTANTS, not strings" incomplete \
+    "$(cs "\"$CS_P\":\"2026-11-30T12:00:00+01:00\",\"$CS_S\":\"2026-11-30T10:59:59Z\"")"
+  t "create_state: no pending -> no-pending (not incomplete) even with other stamps" no-pending \
+    "$(cs "\"$CS_S\":\"2026-11-30T10:00:05Z\"")"
+  t "create_state: no annotations at all -> no-pending" no-pending "$(create_state '{"metadata":{"name":"x"}}')"
+  t "create_state: UNPARSEABLE pending -> unparseable (VOID), not incomplete and not complete" "unparseable(external-create-pending)" \
+    "$(cs "\"$CS_P\":\"soon\"")"
+  t "create_state: unparseable OTHER stamp while pending is set -> unparseable, naming it" "unparseable(external-create-succeeded)" \
+    "$(cs "\"$CS_P\":\"2026-11-30T10:00:00Z\",\"$CS_S\":\"garbage\"")"
+  t "create_state: a bare epoch is NOT RFC3339 (the runtime writes RFC3339) -> unparseable" "unparseable(external-create-pending)" \
+    "$(cs "\"$CS_P\":\"1000\"")"
+  t "create_state: non-JSON / null -> unreadable" "unreadable unreadable" "$(create_state 'nope') $(create_state 'null')"
+  t "create_mk: incomplete true; complete / no-pending false; everything else ?" "true false false ? ?" \
+    "$(create_mk incomplete) $(create_mk complete) $(create_mk no-pending) $(create_mk 'unparseable(x)') $(create_mk unreadable)"
 
   # THE DELIVERY GATE. requested vs what Starting.'s createOutcomeUnresolvedAfter reads.
   t "gate: requested 60s, Starting reads 60s -> PROCEED" PROCEED "$(bound_gate 60s 60s | cut -d: -f1)"
@@ -1498,13 +1636,16 @@ printf '  event source: kubectl get events -n %s -o json   rc=%s readable=%s\n' 
 NOW=$(date +%s)
 n_marked=0; n_unmarked=0; ctl_tok=()
 NI_SPEC_LIVE=""
+# ExistenceAnswerable lives on the RestDefinitions, so read THEM once (not each CR).
+RDLIST=$(K -n "$NS" get restdefinitions.ogen.krateo.io -o json 2>/dev/null || true)
 printf '  bound used for marker-age classification: %ss (+%ss resync +%ss slack)\n' "$BOUND" "$ESC_RESYNC" "$ESC_SLACK"
 while IFS= read -r k; do
   n=$(cr_name "$k")
   jc=$(K -n "$NS" get "${k,,}.${GROUP}" "$n" -o json 2>/dev/null || true)
-  ann=$(annotations "$jc")
-  NI_SPEC_LIVE+="${k}=$(ni_answerability "$jc")=${n}"$'\n'
-  mk=$(kv marker "$ann"); [ "$ann" != unreadable ] || mk='?'
+  NI_SPEC_LIVE+="${k}=$(ni_rd_answerability "$RDLIST" "$k")=${n}"$'\n'
+  # mk is the REAL predicate (pending newer than succeeded/failed/not-requested), not the presence
+  # that kv marker reports: a create that SUCCEEDED keeps its -pending annotation.
+  cst=$(create_state "$jc"); mk=$(create_mk "$cst")
   rr=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].reason) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
   rmsg=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].message) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
   mc=$(msg_class "$rmsg")
@@ -1518,7 +1659,7 @@ while IFS= read -r k; do
   judge=$(esc_judge "$mk" "$nl" "$ne" "$nw" "$logs_ok" "$eo" "$ac" "$mc")
   case "$mk" in true) n_marked=$((n_marked+1)) ;; false) n_unmarked=$((n_unmarked+1)); ctl_tok+=("$judge") ;; esac
   ESC_TOK+=("$judge")
-  printf '  %-34s marker=%s (from metadata.annotations) markerAge=%s(s) class=%s readyReason=%s msgClass=%s (from status.conditions)\n' "$k/$n" "$mk" "$age" "$ac" "$rr" "$mc"
+  printf '  %-34s marker=%s createState=%s (from metadata.annotations) markerAge=%s(s) class=%s readyReason=%s msgClass=%s (from status.conditions)\n' "$k/$n" "$mk" "$cst" "$age" "$ac" "$rr" "$mc"
   printf '  %-34s   provider log:  %s   (from the escalation Info line)\n' "" "$ls"
   printf '  %-34s   v1 Events:     %s   (reason match, not message)\n' "" "$es"
   [ "${nl:-0}" -le 1 ] 2>/dev/null || printf '  %-34s   FINDING: %s Info transition lines for one CR (expected exactly 1)\n' "" "$nl"
@@ -1540,14 +1681,14 @@ done < <(kinds)
 
 say "ERROR-FIELD READING (oasgen >= 1.5.2 markIfInfoPermanentlyUnanswerable): two readings over the provider log, kept distinct"
 NI_OUT=$(ni_read "$LOGALL" "$NI_SPEC_LIVE")
-printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="kind" {printf "  %-24s lines naming getting-REST-client-info: %s   cluster ExistenceAnswerable => %s\n", $2, $3, $4}'
+printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="kind" {printf "  %-24s lines naming getting-REST-client-info: %s   RestDefinition ExistenceAnswerable => %s\n", $2, $3, $4}'
 printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="control" {printf "  control: %s and-never-will line(s), %s with an error field, %s of those naming the string, %s unattributed\n", $2, $3, $4, $5}'
 NI_COUNT=$(ni_token "$NI_OUT" COUNT)
 NI_ABSENT=$(ni_token "$NI_OUT" ABSENT)
 printf '  READING 1 (COUNT, observation only, never pass or fail): %s\n' "$NI_COUNT"
 printf '    0 is the oasgen 1.5.1 baseline; a NON-ZERO count at 1.5.2+ is EXPECTED (markIfInfoPermanentlyUnanswerable fired) and is NOT a defect.\n'
 case "$NI_ABSENT" in
-  FINDING:*) bad "READING 2 (MUST-BE-ABSENT) ${NI_ABSENT}: an existence-ANSWERABLE kind (ExistenceAnswerable=True on the cluster) was logged 'and never will' with a 'getting REST client info' error. The permanent-unanswerable marking is too broad -- a defect in upstream's fix (oasgen exists.go), not in this chart." ;;
+  FINDING:*) bad "READING 2 (MUST-BE-ABSENT) ${NI_ABSENT}: an existence-ANSWERABLE kind (ExistenceAnswerable=True on its RestDefinition) was logged 'and never will' with a 'getting REST client info' error. The permanent-unanswerable marking is too broad -- a defect in upstream's fix (oasgen exists.go), not in this chart." ;;
   PASS:*) ok "READING 2 (MUST-BE-ABSENT) ${NI_ABSENT}" ;;
   *) printf '\033[33m  READING 2 (MUST-BE-ABSENT) %s -- VOID, NOT a pass and NOT "absent".\033[0m\n' "$NI_ABSENT" >&2 ;;
 esac

@@ -102,6 +102,47 @@ PLACEHOLDER_B64 = base64.b64encode(PLACEHOLDER.encode()).decode()
 SELFCHECK_UA = "cua-arm-selfcheck"
 REASON = "CreateOutcomeUnresolved"
 MARKER = "krateo.io/external-create-pending"
+# The four tracking annotations, AnnotationKeyExternalCreate{Pending,Succeeded,Failed,NotRequested}
+# (unstructured-runtime v1.38.1 pkg/meta/meta.go:29,38,43,52 -- VERIFIED against the source).
+CREATE_OTHERS = ("krateo.io/external-create-succeeded", "krateo.io/external-create-failed", "krateo.io/external-create-not-requested")
+CREATE_KEYS = (MARKER,) + CREATE_OTHERS
+_RFC3339 = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$")
+
+
+def _ts(v):
+    """RFC3339 -> aware datetime, else None (Go's time.Parse(time.RFC3339) would give the zero time)."""
+    import datetime
+    if not isinstance(v, str):
+        return None
+    m = _RFC3339.match(v)
+    if not m:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(m.group(1) + (m.group(2) or "")[:7] + ("+00:00" if m.group(3) == "Z" else m.group(3)))
+    except ValueError:
+        return None
+
+
+def create_state(ann):
+    """THE REAL PREDICATE, not presence: unstructured-runtime v1.38.1 pkg/meta/meta.go:307-322 (verified).
+    ExternalCreateIncomplete = pending is set AND pending is STRICTLY NEWER than max(succeeded, failed,
+    not-requested). The -pending annotation is NOT removed on a normal successful create (the only removal
+    is worker.go's recovery else-branch), so a create that SUCCEEDED still carries it: presence is not
+    incompleteness.
+      incomplete | complete (a tie is complete) | no-pending | unparseable (a PRESENT value is not RFC3339:
+      Go would read it as the zero time; we say VOID for that CR, never either answer) | unreadable."""
+    if not isinstance(ann, dict):
+        return "unreadable"
+    if MARKER not in ann:
+        return "no-pending"
+    if any(k in ann and _ts(ann[k]) is None for k in CREATE_KEYS):
+        return "unparseable"
+    others = [_ts(ann[k]) for k in CREATE_OTHERS if k in ann]
+    return "incomplete" if (not others or _ts(ann[MARKER]) > max(others)) else "complete"
+
+
+def states_of(samples):
+    return [create_state(s.get("ann")) for s in samples]
 DEFAULT_RESYNC_S = 180      # only the PRE-CLUSTER window check uses this; analysis reads Starting.
 SLACK_S = 60
 MIN_SAMPLES = 8
@@ -290,7 +331,7 @@ def condense(obj):
                           "reason": c.get("reason", ""), "message": str(c.get("message", ""))[:800]})
     st = obj.get("status")
     raw = st.get("conditions") if isinstance(st, dict) else None
-    return {"marker": MARKER in ann, "marker_value": str(ann.get(MARKER, "")) if MARKER in ann else None,
+    return {"ann": {k: ann[k] for k in CREATE_KEYS if k in ann}, "annotations_readable": isinstance(md.get("annotations"), (dict, type(None))),
             "conds": conds, "conds_read": isinstance(raw, list)}
 
 
@@ -419,7 +460,7 @@ def create_reqs(reqs, arm):
     return [r for r in reqs if r.get("arm") == arm and r.get("m") == "POST" and str(r.get("p", "")).endswith("/os-volume_attachments")]
 
 
-def judge_subject(reqs, samples, events, ctl, bound_s, resync_s):
+def judge_subject(reqs, samples, events, ctl, bound_s, resync_s, rd_obj=None):
     cr = ARMS["subject"]["cr"]
     rep = {"arm": "subject", "role": "MEASUREMENT"}
     cs = create_reqs(reqs, "subject")
@@ -433,29 +474,37 @@ def judge_subject(reqs, samples, events, ctl, bound_s, resync_s):
     if len(ok) < MIN_SAMPLES:
         rep.update(verdict="VOID", why="only %d readable subject status samples (need >= %d)" % (len(ok), MIN_SAMPLES))
         return rep
-    # THREE distinct non-True states, never one "missing": a reader must be able to tell an
-    # existence-answerable kind that does not report the condition (itself a finding to report
-    # upstream) from one that reports it False, from a status we could not read at all.
-    if not any(s.get("conds_read", True) for s in ok):
-        rep["existence_answerable"] = "unreadable"
-        rep.update(verdict="VOID", why="void:existence-answerable-conditions-unreadable -- status.conditions is not a list on any of %d readable samples, so ExistenceAnswerable cannot be read" % len(ok))
+    # ExistenceAnswerable is a condition on the RestDefinition (oasgen-provider
+    # go/oasgen-provider/internal/controllers/restdefinition/unanswerable_existence.go: type :43, set
+    # :157 False / :176 True, existenceConditionFor takes the *RestDefinition*), NEVER on the CR: a 40-sample
+    # run saw only ['Ready', 'Synced'] on the CR. THREE distinct non-True states, never one "missing": a
+    # reader must tell a kind whose RestDefinition does not report it (itself a finding to report upstream)
+    # from one that reports it False, from a RestDefinition we could not read at all.
+    st, cnd = rd_answerability(rd_obj)
+    rep["existence_answerable"] = st
+    rep["existence_answerable_source"] = "RestDefinition"
+    if st == "no-restdefinition":
+        rep.update(verdict="VOID", why="void:restdefinition-unreadable -- no RestDefinition (or not exactly one) for kind ComputeVolumeAttachment was supplied, so ExistenceAnswerable cannot be read")
         return rep
-    ans = [c for c in (cond(s, "ExistenceAnswerable") for s in ok) if c]
-    if not ans:
-        types = sorted({c["type"] for s in ok for c in s.get("conds", [])})
-        rep["existence_answerable"] = "absent"
-        rep["condition_types_seen"] = types
-        rep.update(verdict="VOID", why="void:existence-answerable-absent -- status.conditions is readable (types seen: %s) but NO sample carries an ExistenceAnswerable condition: the kind does not report it. If the control is clean this is itself a finding about an existence-answerable kind" % (types or "none"))
+    if st == "unreadable":
+        rep.update(verdict="VOID", why="void:existence-answerable-conditions-unreadable -- the RestDefinition's status.conditions is not a readable list (or the condition's status is neither True nor False), so ExistenceAnswerable cannot be read")
         return rep
-    last = ans[-1]
-    rep["existence_answerable"] = last["status"]
-    rep["existence_answerable_condition"] = {"reason": last.get("reason", ""), "message": last.get("message", "")}
-    if last["status"] != "True":
-        rep.update(verdict="VOID", why="void:existence-answerable-not-true -- the condition is PRESENT with status %r (reason %r), so the kind reports it unanswerable; it is not the answerable kind this arm is about" % (last["status"], last.get("reason", "")))
+    if st == "absent":
+        rep.update(verdict="VOID", why="void:existence-answerable-absent -- the RestDefinition is readable (condition types seen: %s) but carries NO ExistenceAnswerable condition: the controller does not report it. If the control is clean this is itself a finding about an existence-answerable kind" % (cnd or "none"))
+        rep["condition_types_seen"] = cnd
         return rep
-    marked = [s for s in ok if s.get("marker")]
+    rep["existence_answerable_condition"] = {"reason": cnd.get("reason", ""), "message": cnd.get("message", "")}
+    if st != "True":
+        rep.update(verdict="VOID", why="void:existence-answerable-not-true -- the RestDefinition's condition is PRESENT with status %r (reason %r), so the kind is reported unanswerable; it is not the answerable kind this arm is about" % (st, cnd.get("reason", "")))
+        return rep
+    states = states_of(ok)
+    rep["create_states"] = {k: states.count(k) for k in sorted(set(states))}
+    if "unparseable" in states or "unreadable" in states:
+        rep.update(verdict="VOID", why="void:create-annotation-unparseable -- a create-tracking annotation on the subject is present but is not an RFC3339 timestamp (or the annotations are unreadable), so 'create incomplete' cannot be computed; neither answer is given")
+        return rep
+    marked = [s for s, c in zip(ok, states) if c == "incomplete"]
     if not marked:
-        rep.update(verdict="VOID", why="the %s marker NEVER appeared on the subject: the configuration failed to produce the marked state. This is NOT 'the escalation did not fire'" % MARKER)
+        rep.update(verdict="VOID", why="the subject was NEVER create-incomplete (%s newer than succeeded/failed/not-requested never held; states seen %s): the configuration failed to produce the marked state. This is NOT 'the escalation did not fire'" % (MARKER, rep["create_states"]))
         return rep
     first_marked = marked[0]["t"]
     span = ok[-1]["t"] - first_marked
@@ -508,6 +557,34 @@ def judge_subject(reqs, samples, events, ctl, bound_s, resync_s):
     return rep
 
 
+def rd_answerability(rd):
+    """-> (state, detail). state: True | False | absent | unreadable | no-restdefinition.
+    rd is the RestDefinition object for the kind under test (or None). detail is the condition dict for
+    True/False, the sorted list of condition types for absent, else None."""
+    rd = pick_rd(rd)    # a List or a single RestDefinition; exactly one for the kind or none
+    if not isinstance(rd, dict):
+        return "no-restdefinition", None
+    conds = (rd.get("status") or {}).get("conditions") if isinstance(rd.get("status") or {}, dict) else None
+    if not isinstance(conds, list):
+        return "unreadable", None
+    c = [x for x in conds if isinstance(x, dict) and x.get("type") == "ExistenceAnswerable"]
+    if not c:
+        return "absent", sorted({str(x.get("type")) for x in conds if isinstance(x, dict)})
+    if c[0].get("status") not in ("True", "False"):
+        return "unreadable", None
+    return c[0]["status"], c[0]
+
+
+def pick_rd(doc, suffix="-volume-attachment"):
+    """The RestDefinition for the kind under test from a `kubectl get restdefinitions -o json` list (or a
+    single object). Exactly one match or None -- two would be an ambiguous reading."""
+    if not isinstance(doc, dict):
+        return None
+    items = doc.get("items") if doc.get("kind") == "List" or isinstance(doc.get("items"), list) else [doc]
+    m = [i for i in (items or []) if isinstance(i, dict) and ((i.get("spec") or {}).get("resource") or {}).get("kind") == "ComputeVolumeAttachment"]
+    return m[0] if len(m) == 1 else None
+
+
 def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
     cr = ARMS["control"]["cr"]
     rep = {"arm": "control", "role": "CONTROL"}
@@ -534,18 +611,23 @@ def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
         return rep
     nlog = len(esc_lines(ctl, cr))
     tot, _, _ = events_for(events, cr)
-    marked = any(s.get("marker") for s in ok)
+    states = states_of(ok)
+    rep["create_states"] = {k: states.count(k) for k in sorted(set(states))}
+    if "unparseable" in states or "unreadable" in states:
+        rep.update(verdict="VOID", why="void:create-annotation-unparseable -- a create-tracking annotation on the control is not an RFC3339 timestamp (or the annotations are unreadable), so 'create incomplete' cannot be computed")
+        return rep
+    marked = "incomplete" in states
     rep.update(marker_seen=marked, escalation_log_lines=nlog, escalation_events=tot)
     if marked:
-        rep.update(verdict="FINDING", why="the CONTROL carries the %s marker although its create was answered %d (a status the document declares) with an identifier: the marker is not specific to the ambiguous create, so the subject's marker proves nothing" % (MARKER, CONTROL_STATUS))
+        rep.update(verdict="FINDING", why="the CONTROL is create-INCOMPLETE (%s newer than succeeded/failed/not-requested) although its create was answered %d (a status the document declares) with an identifier: the incompleteness is not specific to the ambiguous create, so the subject's proves nothing" % (MARKER, CONTROL_STATUS))
     elif nlog or tot:
         rep.update(verdict="FINDING", why="UNMARKED CR ESCALATED (log=%d, events=%d)" % (nlog, tot))
     else:
-        rep.update(verdict="PASS", why="no marker and no escalation over %.0fs after a resolvable %d create" % (span, CONTROL_STATUS))
+        rep.update(verdict="PASS", why="never create-incomplete and no escalation over %.0fs after a resolvable %d create (states %s; a -pending left beside a newer -succeeded is COMPLETE, not a finding)" % (span, CONTROL_STATUS, rep["create_states"]))
     return rep
 
 
-def analyse(reqs, samples, events_obj, ctl, requested, window_s, ctl_deployments=None):
+def analyse(reqs, samples, events_obj, ctl, requested, window_s, rd_obj=None, ctl_deployments=None):
     """-> (report, rc). Any of reqs/samples/ctl None means UNREAD."""
     rep = {"arms": [], "notes": []}
     if reqs is None or samples is None:
@@ -600,8 +682,8 @@ def analyse(reqs, samples, events_obj, ctl, requested, window_s, ctl_deployments
         rep["verdict"] = "VOID"
         rep["why"] = "window %ss is shorter than bound + one resync + slack (%ds)" % (window_s, min_window(bound_s, resync_s))
         return rep, EXIT_VOID
-    for fn in (judge_subject, judge_control):
-        rep["arms"].append(fn(reqs, samples, events_obj, ctl, bound_s, resync_s))
+    rep["arms"].append(judge_subject(reqs, samples, events_obj, ctl, bound_s, resync_s, rd_obj))
+    rep["arms"].append(judge_control(reqs, samples, events_obj, ctl, bound_s, resync_s))
     cred = sum(1 for l in ctl.splitlines() if PLACEHOLDER in l)
     rep["credential_literal_lines"] = cred
     vs = [a["verdict"] for a in rep["arms"]]
@@ -742,7 +824,8 @@ def load_rd_from_render(text, suffix="-volume-attachment"):
 def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj_fire=True, subj_events=1,
              subj_log=1, ev_type="Warning", subj_create=202, ctl_create=True, ctl_code=200, conds_read=True, answerable_present=True, start_bound="60000000000",
              esc_bound="1m0s", answerable="True", ctl_marker=False, ctl_escalated=False, extra_ctl="", resync="180000000000", dname="nova-cua-volume-attachment-controller",
-             requested="60s", window="600", subj_creates=1, n=40, step=15):
+             requested="60s", window="600", subj_creates=1, n=40, step=15,
+             subj_ann=None, ctl_ann=None, rd_missing=False):
     t0 = 1_000_000.0
     reqs = []
     for i in range(subj_creates):
@@ -753,12 +836,15 @@ def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj
     samples = []
     for i in range(n):
         t = t0 + 10 + i * step
-        s = {"t": t, "arm": "subject", "ok": True, "marker": subj_marker and i >= 1, "marker_value": "x", "conds_read": conds_read,
-             "conds": ([{"type": "ExistenceAnswerable", "status": answerable, "reason": "ExistenceAnswerable", "message": ""}] if answerable_present else []) + [
-                       {"type": "Ready", "status": "False", "reason": REASON if (subj_fire and t > t0 + 10 + 60 + 180) else "CreateOutcomeUnknown",
-                        "message": subj_msg}]}
+        # annotations as the CR carries them: pending alone is create-INCOMPLETE; subj_ann overrides.
+        sa = (subj_ann if subj_ann is not None else {MARKER: "2026-11-30T10:00:00Z"}) if (subj_marker and i >= 1) else {}
+        ca = ctl_ann if ctl_ann is not None else ({MARKER: "2026-11-30T10:00:00Z"} if ctl_marker else {})
+        s = {"t": t, "arm": "subject", "ok": True, "ann": sa, "conds_read": True,
+             # the CR NEVER carries ExistenceAnswerable (measured: types ['Ready','Synced'] over 40 samples)
+             "conds": [{"type": "Ready", "status": "False", "reason": REASON if (subj_fire and t > t0 + 10 + 60 + 180) else "CreateOutcomeUnknown",
+                        "message": subj_msg}, {"type": "Synced", "status": "False", "reason": "x", "message": ""}]}
         samples.append(s)
-        samples.append({"t": t, "arm": "control", "ok": True, "marker": ctl_marker, "marker_value": None,
+        samples.append({"t": t, "arm": "control", "ok": True, "ann": ca,
                         "conds": [{"type": "Ready", "status": "True", "reason": "Available", "message": ""}]})
     ctl = '{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":%s,"resyncInterval":%s,"deploymentName":"%s","workers":5}\n' % (start_bound, resync, dname)
     if subj_fire and subj_log:
@@ -772,7 +858,13 @@ def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj
         items.append({"involvedObject": {"name": "cua-subject"}, "reason": REASON, "type": ev_type, "count": subj_events})
     if ctl_escalated:
         items.append({"involvedObject": {"name": "cua-control"}, "reason": REASON, "type": "Warning", "count": 1})
-    return reqs, samples, {"items": items}, ctl, requested, window
+    # ExistenceAnswerable is on the RESTDEFINITION for the kind under test.
+    rdconds = ([{"type": "ExistenceAnswerable", "status": answerable, "reason": "ExistenceAnswerable", "message": ""}] if answerable_present else []) + \
+              [{"type": "Ready", "status": "True"}]
+    rd = None if rd_missing else {"kind": "List", "items": [
+        {"spec": {"resource": {"kind": "Instance"}}, "status": {"conditions": []}},
+        {"spec": {"resource": {"kind": "ComputeVolumeAttachment"}}, "status": {"conditions": rdconds if conds_read else "unreadable"}}]}
+    return reqs, samples, {"items": items}, ctl, requested, window, rd
 
 
 def self_test():
@@ -871,7 +963,7 @@ def self_test():
     t("not fired + unrecognised message -> VOID", "VOID", verdicts(rep)["subject"])
     rep, rc = run(subj_marker=False, subj_fire=False, subj_msg="x")
     t("NO MARKER on the subject -> VOID, never 'did not fire'", "VOID", verdicts(rep)["subject"])
-    t("... and it says so", True, "NEVER appeared" in rep["arms"][0]["why"])
+    t("... and it says so", True, "NEVER create-incomplete" in rep["arms"][0]["why"])
     t("... exit 2", 2, rc)
     rep, rc = run(start_bound="0")
     t("bound read back as 0 -> VOID", "VOID", rep["verdict"])
@@ -925,21 +1017,62 @@ def self_test():
     t("marker visible for less than the needed span and not fired -> VOID", "VOID", verdicts(rep)["subject"] if rep["arms"] else "VOID")
     rep, rc = run(answerable="False")
     t("subject not ExistenceAnswerable=True -> VOID (premise failed)", "VOID", verdicts(rep)["subject"])
-    print("== ExistenceAnswerable: three distinct non-True states, each its own VOID reason ==")
+    print("== ExistenceAnswerable is read from the RESTDEFINITION: each non-True state is its own VOID reason ==")
     rep, rc = run(answerable_present=False)
-    t("condition ABSENT (conditions readable) -> VOID void:existence-answerable-absent", ("VOID", "absent", True),
+    t("RD condition ABSENT -> VOID void:existence-answerable-absent", ("VOID", "absent", True),
       (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-absent" in rep["arms"][0]["why"]))
     rep, rc = run(answerable="False")
-    t("condition PRESENT with status False -> VOID void:existence-answerable-not-true", ("VOID", "False", True),
+    t("RD condition PRESENT with status False -> VOID void:existence-answerable-not-true", ("VOID", "False", True),
       (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-not-true" in rep["arms"][0]["why"]))
-    rep, rc = run(conds_read=False, answerable_present=False)
-    t("status.conditions NOT READABLE -> VOID void:existence-answerable-conditions-unreadable", ("VOID", "unreadable", True),
+    rep, rc = run(conds_read=False)
+    t("RD status.conditions NOT READABLE -> VOID void:existence-answerable-conditions-unreadable", ("VOID", "unreadable", True),
       (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-conditions-unreadable" in rep["arms"][0]["why"]))
+    rep, rc = run(rd_missing=True)
+    t("NO RestDefinition supplied -> VOID void:restdefinition-unreadable (its own reason)", ("VOID", True),
+      (verdicts(rep)["subject"], "void:restdefinition-unreadable" in rep["arms"][0]["why"]))
     rep, rc = run()
-    t("condition PRESENT True -> proceeds (MEASURED)", ("MEASURED", "True"), (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable")))
+    t("RD condition PRESENT True -> proceeds (MEASURED), read from the RestDefinition", ("MEASURED", "True", "RestDefinition"),
+      (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), rep["arms"][0].get("existence_answerable_source")))
+    f = list(_fixture())
+    f[1] = [dict(x, conds=x["conds"] + ([{"type": "ExistenceAnswerable", "status": "True", "reason": "x", "message": ""}] if x["arm"] == "subject" else [])) for x in f[1]]
+    f[6] = None
+    rep, rc = analyse(*f)
+    t("INSTRUMENT-CAN-FAIL: a CR carrying ExistenceAnswerable=True does NOT satisfy the read when no RestDefinition says so (the old wrong source)",
+      ("VOID", True), (verdicts(rep)["subject"], "void:restdefinition-unreadable" in rep["arms"][0]["why"]))
     sm = condense({"metadata": {}, "status": {"conditions": []}})
     sn = condense({"metadata": {}, "status": {"conditions": "x"}})
     t("condense: [] is readable, a non-list is not", (True, False), (sm["conds_read"], sn["conds_read"]))
+    t("pick_rd: exactly one match by spec.resource.kind", True, pick_rd(_fixture()[6]) is not None and pick_rd({"kind": "List", "items": []}) is None)
+
+    print("== create-incomplete is a TIMESTAMP COMPARISON (meta.go:307-322), not presence ==")
+    P, S, F, N = CREATE_KEYS
+    T0, T5, T9 = "2026-11-30T10:00:00Z", "2026-11-30T10:00:05Z", "2026-11-30T10:00:09Z"
+    t("pending only -> incomplete", "incomplete", create_state({P: T0}))
+    t("pending OLDER than succeeded -> COMPLETE (the case presence got wrong)", "complete", create_state({P: T0, S: T5}))
+    t("pending older than failed -> complete", "complete", create_state({P: T0, F: T5}))
+    t("pending older than not-requested -> complete", "complete", create_state({P: T0, N: T5}))
+    t("pending NEWER than succeeded (re-create) -> incomplete", "incomplete", create_state({P: T9, S: T5}))
+    t("a TIE is complete (strictly newer)", "complete", create_state({P: T5, S: T5}))
+    t("the newest of the three others decides", "complete", create_state({P: T5, S: "2026-11-30T10:00:01Z", F: "2026-11-30T10:00:02Z", N: T9}))
+    t("offsets compare as instants, not strings", "incomplete", create_state({P: "2026-11-30T12:00:00+01:00", S: "2026-11-30T10:59:59Z"}))
+    t("no pending -> no-pending (not incomplete), whatever else is stamped", "no-pending", create_state({S: T5}))
+    t("UNPARSEABLE pending -> unparseable (VOID), neither answer", "unparseable", create_state({P: "soon"}))
+    t("unparseable OTHER stamp while pending is set -> unparseable", "unparseable", create_state({P: T0, S: "garbage"}))
+    t("a bare epoch is not RFC3339 -> unparseable", "unparseable", create_state({P: "1000"}))
+    t("annotations not a map -> unreadable", "unreadable", create_state("x"))
+    print("== create-incomplete through analyse() ==")
+    rep, rc = run(subj_ann={P: T0, S: T5}, subj_fire=False, subj_msg="x")
+    t("SUBJECT whose -pending is older than -succeeded is never incomplete -> VOID 'NEVER create-incomplete', not 'did not fire'", ("VOID", True),
+      (verdicts(rep)["subject"], "NEVER create-incomplete" in rep["arms"][0]["why"]))
+    rep, rc = run(ctl_ann={P: T0, S: T5})
+    t("CONTROL with pending older than succeeded (create SUCCEEDED, marker left behind) PASSES, not the false FINDING", "PASS", verdicts(rep)["control"])
+    rep, rc = run(ctl_ann={P: T0})
+    t("CONTROL with pending alone is create-incomplete -> FINDING", "FINDING", verdicts(rep)["control"])
+    rep, rc = run(subj_ann={P: "soon"})
+    t("SUBJECT with an unparseable timestamp -> VOID void:create-annotation-unparseable", ("VOID", True),
+      (verdicts(rep)["subject"], "void:create-annotation-unparseable" in rep["arms"][0]["why"]))
+    rep, rc = run(ctl_ann={P: "soon"})
+    t("CONTROL with an unparseable timestamp -> VOID, never PASS and never FINDING", "VOID", verdicts(rep)["control"])
 
     print("== the control's status must be one the document DECLARES ==")
     rep, rc = run(ctl_code=201)
@@ -1063,9 +1196,12 @@ def self_test():
     import tempfile
 
     def run_main(fx, extra_args=(), mock_path=None):
-        reqs_, samples_, ev_, ctl_, requested_, window_ = fx
+        reqs_, samples_, ev_, ctl_, requested_, window_, rd_ = fx
         d = tempfile.mkdtemp(prefix="cua-main-")
-        mp, sp, ep, cp = (os.path.join(d, x) for x in ("mock.log", "samples.jsonl", "events.json", "ctl.log"))
+        mp, sp, ep, cp, rp = (os.path.join(d, x) for x in ("mock.log", "samples.jsonl", "events.json", "ctl.log", "rds.json"))
+        if rd_ is not None:
+            with open(rp, "w") as f:
+                json.dump(rd_, f)
         with open(mp, "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in reqs_))
         with open(sp, "w") as f:
@@ -1075,7 +1211,7 @@ def self_test():
         with open(cp, "w") as f:
             f.write(ctl_)
         args = ["analyse", "--mock-log", mock_path or mp, "--samples", sp, "--bound", requested_, "--window", window_,
-                "--events", ep, "--ctl-log", cp] + list(extra_args)
+                "--events", ep, "--ctl-log", cp] + (["--restdefinitions", rp] if rd_ is not None else []) + list(extra_args)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             rc_ = main(args)
@@ -1211,7 +1347,14 @@ def _main(argv):
                 nd = int(a["ctl-deployments"])
             except ValueError:
                 nd = None
-        rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"], nd)
+        rd = None
+        if "restdefinitions" in a:
+            txt = read_text(a["restdefinitions"])
+            try:
+                rd = json.loads(txt) if txt else None
+            except ValueError:
+                rd = None
+        rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"], rd, nd)
         print_report(rep)
         # SENTINEL: printed only after the analysis ran to the end; the workflow reads an exit 1 as a
         # FINDING only when this line is present.
