@@ -22,10 +22,15 @@ jobs:
     # decision is not the decision.
     #
     # THE REASON IS A TRUST BOUNDARY, NOT A PREFERENCE. `krateo-platformops/.github`
-    # is owned by the org that owns this repo: pinning it buys no review gate the
-    # org does not already have, and costs a PR in every consumer for every
-    # shared CI fix. Floating on the branch is how one fix reaches 51 repos
-    # without 51 pull requests.
+    # is in a DIFFERENT GitHub organisation from this repo (krateo-blueprints), and
+    # this org holds no review gate over it. The boundary that matters is not the
+    # org line but who can move `main`: the same administrators own
+    # krateo-platformops, krateo-blueprints and krateo-agentiko (stated by the
+    # repository owner, 2026-11-30), so whoever can move that branch is not an
+    # untrusted party even across an organisation boundary. Pinning it therefore
+    # buys no review gate from a different party, and costs a PR in every consumer
+    # for every shared CI fix. Floating on the branch is how one fix reaches 51
+    # repos without 51 pull requests.
     #
     # THE CHARTS PUBLISHER IS PINNED, AND THAT IS CONSISTENT RATHER THAN
     # CONTRADICTORY: `krateo-blueprints/charts/.../publish-chart.yaml` takes an
