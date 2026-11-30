@@ -113,9 +113,12 @@ def fetch(gh, args):
         if rc == 0:
             return rc, out, err
         if i < ATTEMPTS - 1:
+            # ATTEMPTS and BACKOFF are independent: past the end of BACKOFF the
+            # last delay is reused rather than indexing out of range.
+            delay = BACKOFF[min(i, len(BACKOFF) - 1)]
             print(f"  fetch failed (rc={rc}), attempt {i + 1}/{ATTEMPTS}; "
-                  f"retrying in {BACKOFF[i]}s", file=sys.stderr)
-            sleep(BACKOFF[i])
+                  f"retrying in {delay}s", file=sys.stderr)
+            sleep(delay)
     return rc, out, f"{err} (after {ATTEMPTS} attempts)"
 
 def newest_tag(gh):
