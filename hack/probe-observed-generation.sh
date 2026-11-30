@@ -43,7 +43,7 @@
 #         EXPECTED outcome; it can never exit 0 and is NEVER evidence that no credential
 #         leaked. A target that never appears is VOID (3), not clean.
 #       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
-#         unmarked CR escalating, a log/event mismatch, not fired past the bound). An
+#         unmarked CR escalating, a log/event mismatch, not fired past the bound WITH a "checked again on every resync" message; "and never will" is UNREACHABLE, exit 0). An
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
 #         An unreadable log, a short window or a timeout is VOID (3), never 'did not fire'.
 #
@@ -426,11 +426,35 @@ events_summary() {
   printf '%s' "$out"
 }
 
-# esc_judge <marked true|false|?> <nlog> <nevents> <nonwarning> <logs_ok 1|0> <events_ok 1|0> <ageclass>
-# -> PASS:... | FINDING:... | VOID:... ; nlog/nevents are ? when unreadable.
+# THE TWO BRANCHES THAT BOTH SET Ready reason CreateOutcomeUnknown (emitted by krateo-platformops/unstructured-runtime, v1.38.1 under RDC 1.5.1 -- NOT oasgen-provider, whose tree holds "and never will" only in a comment and a fixture; the wording can change on a runtime pin bump alone, which is why case 3 is VOID; the wrap is SILENT, so the message is the only signal of the branch;
+# controller, told to us by upstream and MEASURED here in run 46418196183):
+#   worker.go:126 errCreateUnanswerable -- message contains "and never will". The :920
+#     unanswerable early return, which returns at :943 BEFORE the escalation at :947 is
+#     reachable. It CANNOT fire, by design. Expected for a document set with no findby.
+#   worker.go:113 errCreateIncomplete -- message contains "checked again on every resync".
+#     The :947 path, where the escalation WAS reachable; not firing there is a real finding.
+# They share a reason and differ ONLY in the message, so the message is what is read
+# (the Ready condition's .message in status.conditions, NOT the annotation message, which
+# carries different recovery text). ASCII substrings only, never the full sentence.
+# msg_class <condition message> -> unanswerable | incomplete | other | unreadable
+# Both substrings present is ambiguous and is `other` (VOID), never either verdict.
+msg_class() {
+  local m="$1" u=0 i=0
+  if [ -z "$m" ] || [ "$m" = unreadable ] || [ "$m" = none ]; then printf unreadable; return; fi
+  case "$m" in *"and never will"*) u=1 ;; esac
+  case "$m" in *"checked again on every resync"*) i=1 ;; esac
+  if [ "$u" -eq 1 ] && [ "$i" -eq 0 ]; then printf unanswerable
+  elif [ "$i" -eq 1 ] && [ "$u" -eq 0 ]; then printf incomplete
+  else printf other; fi
+}
+
+# esc_judge <marked true|false|?> <nlog> <nevents> <nonwarning> <logs_ok 1|0> <events_ok 1|0> <ageclass> [<msgclass>]
+# -> PASS:... | FINDING:... | UNREACHABLE:... | VOID:... ; nlog/nevents are ? when unreadable.
+# UNREACHABLE is not a finding and not a pass: the escalation cannot fire for this CR.
+# A missing/unrecognised msgclass past the bound is VOID, never a finding and never a pass.
 # A timeout, an unreadable log or a short window is a VOID, never "did not fire".
 esc_judge() {
-  local m="$1" nl="$2" ne="$3" nw="$4" lo="$5" eo="$6" ac="$7" x
+  local m="$1" nl="$2" ne="$3" nw="$4" lo="$5" eo="$6" ac="$7" mc="${8:-}" x
   for x in nl ne nw; do eval "case \"\$$x\" in ''|*[!0-9]*) $x='?' ;; esac"; done
   case "$m" in true|false) ;; *) printf 'VOID:marker-unreadable'; return ;; esac
   if [ "$m" = false ]; then
@@ -450,7 +474,12 @@ esc_judge() {
   if [ "$nl" = 0 ] && [ "$ne" = 1 ] && [ "$lo" = 1 ]; then printf 'FINDING:EVENT-WITHOUT-LOG'; return; fi
   if [ "$nl" = 0 ] && [ "$ne" = 0 ] && [ "$lo" = 1 ] && [ "$eo" = 1 ]; then
     case "$ac" in
-      past) printf 'FINDING:NOT-FIRED-PAST-BOUND' ;;
+      past)
+        case "$mc" in
+          unanswerable) printf 'UNREACHABLE:NO-ANSWERABLE-EXISTENCE' ;;
+          incomplete) printf 'FINDING:NOT-FIRED-PAST-BOUND' ;;
+          *) printf 'VOID:condition-message-unrecognised(%s)' "${mc:-unset}" ;;
+        esac ;;
       within) printf 'VOID:window-short(marker younger than bound+resync)' ;;
       *) printf 'VOID:marker-age-unknown' ;;
     esac
@@ -887,9 +916,27 @@ og-probe-a is first on this line
   t "judge: marked, log without event -> finding" FINDING:LOG-WITHOUT-EVENT "$(esc_judge true 1 0 0 1 1 past)"
   t "judge: marked, event without log -> finding" FINDING:EVENT-WITHOUT-LOG "$(esc_judge true 0 1 0 1 1 past)"
   t "judge: marked, event but logs not attributable -> VOID, not a mismatch" VOID:capture-not-readable "$(esc_judge true 0 1 0 0 1 past)"
-  t "judge: marked, nothing, readable, PAST the bound -> NOT-FIRED finding" FINDING:NOT-FIRED-PAST-BOUND "$(esc_judge true 0 0 0 1 1 past)"
+  t "judge: marked, nothing, readable, PAST the bound -> NOT-FIRED finding" FINDING:NOT-FIRED-PAST-BOUND "$(esc_judge true 0 0 0 1 1 past incomplete)"
   t "judge: marked, nothing, window still SHORT -> VOID (a timeout/short window is not 'did not fire')" \
     'VOID:window-short(marker younger than bound+resync)' "$(esc_judge true 0 0 0 1 1 within)"
+  t "judge: case 1 (marked, past, 'and never will') -> UNREACHABLE" UNREACHABLE:NO-ANSWERABLE-EXISTENCE "$(esc_judge true 0 0 0 1 1 past unanswerable)"
+  t "judge: case 1 is NOT reported as a FINDING" 0 "$(esc_judge true 0 0 0 1 1 past unanswerable | grep -c '^FINDING' || true)"
+  t "judge: case 2 (marked, past, 'checked again') -> FINDING, can still fail" FINDING:NOT-FIRED-PAST-BOUND "$(esc_judge true 0 0 0 1 1 past incomplete)"
+  t "judge: case 3 (marked, past, unrecognised message) -> VOID" 'VOID:condition-message-unrecognised(other)' "$(esc_judge true 0 0 0 1 1 past other)"
+  t "judge: past, message unreadable -> VOID, never a finding" 'VOID:condition-message-unrecognised(unreadable)' "$(esc_judge true 0 0 0 1 1 past unreadable)"
+  t "judge: past, no msgclass supplied -> VOID, never a finding" 'VOID:condition-message-unrecognised(unset)' "$(esc_judge true 0 0 0 1 1 past)"
+  t "judge: 'and never will' but UNMARKED is not case 1" PASS:control-held "$(esc_judge false 0 0 0 1 1 past unanswerable)"
+  t "judge: 'and never will' but UNMARKED and escalated is still a FINDING" 'FINDING:UNMARKED-ESCALATED(log=1,events=0)' "$(esc_judge false 1 0 0 1 1 past unanswerable)"
+  t "judge: 'and never will' marked but WITHIN the bound is not case 1" 'VOID:window-short(marker younger than bound+resync)' "$(esc_judge true 0 0 0 1 1 within unanswerable)"
+  t "judge: 'and never will' marked, age unknown is not case 1" VOID:marker-age-unknown "$(esc_judge true 0 0 0 1 1 '?' unanswerable)"
+  t "judge: 'and never will' marked past, capture unreadable is not case 1" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past unanswerable)"
+  t "judge: 'and never will' but it DID fire twice is still a DUPLICATE" 'FINDING:DUPLICATE(log=2,events=2)' "$(esc_judge true 2 2 0 1 1 past unanswerable)"
+  t "msg_class: worker.go:126 text -> unanswerable" unanswerable "$(msg_class 'cannot determine creation result, and never will: the existence check can never answer')"
+  t "msg_class: worker.go:113 text -> incomplete" incomplete "$(msg_class 'cannot determine creation result; the existence check is checked again on every resync')"
+  t "msg_class: unrelated text -> other" other "$(msg_class 'something else entirely')"
+  t "msg_class: BOTH substrings is ambiguous -> other" other "$(msg_class 'and never will ... checked again on every resync')"
+  t "msg_class: recovery-instruction text alone is not case 1" other "$(msg_class 'remove the krateo.io/external-create-pending annotation after verifying by hand')"
+  t "msg_class: empty / none / unreadable -> unreadable" "unreadable unreadable unreadable" "$(msg_class '') $(msg_class none) $(msg_class unreadable)"
   t "judge: marked, nothing, age unknown -> VOID" VOID:marker-age-unknown "$(esc_judge true 0 0 0 1 1 '?')"
   t "judge: marked, nothing, capture unreadable -> VOID even past the bound" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past)"
   t "judge: marker unreadable -> VOID" VOID:marker-unreadable "$(esc_judge '?' 0 0 0 1 1 past)"
@@ -1202,6 +1249,8 @@ while IFS= read -r k; do
   ann=$(annotations "$jc")
   mk=$(kv marker "$ann"); [ "$ann" != unreadable ] || mk='?'
   rr=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].reason) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
+  rmsg=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].message) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
+  mc=$(msg_class "$rmsg")
   age=$(marker_age "$jc" "$NOW")
   ac=$(esc_age_class "$age" "$BOUND")
   ls=$(esc_log_summary "$LOGALL" "$n")
@@ -1209,10 +1258,10 @@ while IFS= read -r k; do
   if [ "$events_ok" -eq 1 ]; then es=$(events_summary "$EVJSON" "$n"); else es=unreadable; fi
   if [ "$es" = unreadable ]; then ne='?'; nw='?'; eo=0
   else ne=$(( $(kv warning "$es") + $(kv nonWarning "$es") )); nw=$(kv nonWarning "$es"); eo=1; fi
-  judge=$(esc_judge "$mk" "$nl" "$ne" "$nw" "$logs_ok" "$eo" "$ac")
+  judge=$(esc_judge "$mk" "$nl" "$ne" "$nw" "$logs_ok" "$eo" "$ac" "$mc")
   case "$mk" in true) n_marked=$((n_marked+1)) ;; false) n_unmarked=$((n_unmarked+1)); ctl_tok+=("$judge") ;; esac
   ESC_TOK+=("$judge")
-  printf '  %-34s marker=%s (from metadata.annotations) markerAge=%s(s) class=%s readyReason=%s (from status.conditions)\n' "$k/$n" "$mk" "$age" "$ac" "$rr"
+  printf '  %-34s marker=%s (from metadata.annotations) markerAge=%s(s) class=%s readyReason=%s msgClass=%s (from status.conditions)\n' "$k/$n" "$mk" "$age" "$ac" "$rr" "$mc"
   printf '  %-34s   provider log:  %s   (from the escalation Info line)\n' "" "$ls"
   printf '  %-34s   v1 Events:     %s   (reason match, not message)\n' "" "$es"
   [ "${nl:-0}" -le 1 ] 2>/dev/null || printf '  %-34s   FINDING: %s Info transition lines for one CR (expected exactly 1)\n' "" "$nl"
@@ -1268,9 +1317,9 @@ case "$rc" in
   *) printf '\033[33mVOID: %s -- nothing concluded, and this is NOT a pass.\033[0m\n' "$labels" >&2 ;;
 esac
 say "ESCALATION VERDICT"
-esc_f=0; esc_v=0; esc_p=0
+esc_f=0; esc_v=0; esc_p=0; esc_u=0
 for t in "${ESC_TOK[@]}"; do
-  case "$t" in FINDING:*) esc_f=$((esc_f+1)); printf '  FINDING: %s\n' "$t" ;; VOID:*) esc_v=$((esc_v+1)); printf '  VOID: %s\n' "$t" ;; PASS:*) esc_p=$((esc_p+1)) ;; esac
+  case "$t" in FINDING:*) esc_f=$((esc_f+1)); printf '  FINDING: %s\n' "$t" ;; VOID:*) esc_v=$((esc_v+1)); printf '  VOID: %s\n' "$t" ;; PASS:*) esc_p=$((esc_p+1)) ;; UNREACHABLE:*) esc_u=$((esc_u+1)); printf '  UNREACHABLE (not a finding): %s\n' "$t" ;; esac
 done
 if [ "$n_unmarked" -eq 0 ]; then
   printf '  NEGATIVE CONTROL (unmarked CRs must not escalate): VOID -- no unmarked CR was read, so there is no control; nothing is asserted\n' >&2
@@ -1286,7 +1335,15 @@ else
     printf '  NEGATIVE CONTROL (unmarked CRs must not escalate): VOID -- %s of %s unmarked CR(s) could be asserted; the rest were not readable\n' "$ctl_p" "$n_unmarked" >&2
   fi
 fi
-printf '  per-CR judgements: PASS=%s FINDING=%s VOID=%s\n' "$esc_p" "$esc_f" "$esc_v"
+printf '  per-CR judgements: PASS=%s FINDING=%s VOID=%s UNREACHABLE=%s\n' "$esc_p" "$esc_f" "$esc_v" "$esc_u"
+if [ "$esc_u" -gt 0 ]; then
+  printf '  UNREACHABLE: %s CR(s) are marked and past the bound but Ready says "and never will" (unstructured-runtime worker.go:126 errCreateUnanswerable). That branch returns at :943, BEFORE the escalation at :947 is reachable, so it cannot fire by design. This document set declares no findby verb, so existence is permanently unanswerable: EXPECTED behaviour, NOT a finding, NOT a pass.\n' "$esc_u"
+fi
+if [ "$esc_f" -gt 0 ]; then esc_class="CASE 2 FINDING (worker.go:113 checked-again-on-every-resync, escalation reachable and did not fire)"
+elif [ "$esc_v" -gt 0 ]; then esc_class="CASE 3 VOID (not measured, or condition message unrecognised)"
+elif [ "$esc_u" -gt 0 ]; then esc_class="CASE 1 UNREACHABLE (no findby; escalation structurally cannot fire; exit 0, nothing wrong)"
+else esc_class="PASS only (no CR was UNREACHABLE, FINDING or VOID)"; fi
+printf '  ESCALATION CLASS: %s\n' "$esc_class"
 if [ "$esc_f" -gt 0 ]; then esc_rc=4; elif [ "$esc_v" -gt 0 ]; then esc_rc=3; else esc_rc=0; fi
 # A window too short for the escalation to be POSSIBLE is declared, printed as VOID,
 # and kept out of the exit code: the status arm's result must stay comparable with
@@ -1298,7 +1355,9 @@ if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( EB + ESC_RESYNC + ESC_SLACK )) ]; 
   esc_rc=0; esc_short=1
 else esc_short=0; fi
 case "$esc_rc" in
-  0) [ "$esc_short" -eq 1 ] || ok "escalation: every judgement PASS (marked CRs fired exactly once, unmarked CRs did not)" ;;
+  0) if [ "$esc_short" -eq 1 ]; then :
+     elif [ "$esc_u" -gt 0 ]; then ok "escalation: UNREACHABLE on $esc_u CR(s) (no findby, worker.go:126 returns before :947); the rest PASS. Not a pass of the escalation and not a finding."
+     else ok "escalation: every judgement PASS (marked CRs fired exactly once, unmarked CRs did not)"; fi ;;
   4) bad "escalation FINDING (exit 4, separate from the observedGeneration exit 1)" ;;
   *) printf '\033[33mVOID: escalation not (fully) measured -- NOT a pass, and NOT "the reason did not fire".\033[0m\n' >&2 ;;
 esac
