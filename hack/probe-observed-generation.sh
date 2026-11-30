@@ -42,6 +42,9 @@
 #         the token, so it can only ADD to what the real canary looks for. Exit 5 is its
 #         EXPECTED outcome; it can never exit 0 and is NEVER evidence that no credential
 #         leaked. A target that never appears is VOID (3), not clean.
+#       6 ERROR-FIELD finding: an existence-ANSWERABLE kind (cluster ExistenceAnswerable=True) was logged
+#         "and never will" with a 'getting REST client info' error. Own verdict, never NOT-FIRED-PAST-BOUND.
+#         Ranks below 1 and 4, above 5 and VOID. The COUNT reading beside it never sets an exit code.
 #       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
 #         unmarked CR escalating, a log/event mismatch, not fired past the bound WITH a "checked again on every resync" message; "and never will" is UNREACHABLE, exit 0). An
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
@@ -493,6 +496,135 @@ esc_judge() {
     return
   fi
   printf 'VOID:capture-not-readable'
+}
+
+# ---------------------------------------------------------------------------
+# THE ERROR-FIELD READING (oasgen-provider 1.5.2 markIfInfoPermanentlyUnanswerable,
+# exists.go:80, on top of the fail() closure that routes every failing path through
+# markIfPermanentlyUnanswerable). TWO readings over the captured provider log, kept
+# DISTINCT, plus the control that makes a zero readable. JSON is parsed with python3,
+# never with grep/sed.
+#
+# An "and never will" line is a log line whose msg/message contains that text (the
+# worker.go:126 text). Of those, a line "carries an error field" iff it has a
+# non-empty `error` key. Baseline at 1.5.1 (run 46422543212, measured): 36 such lines,
+# ALL with an error field, 0 naming "getting REST client info"; the field demonstrably
+# holds content (36x "existence check: this kind declares no findby verb ...", 11x
+# "making request: Get ...", 10x "making request: Post ...", 7x "secrets ...").
+#   1. COUNT (observation only, never pass or fail): how many of those lines have an
+#      error naming `getting REST client info`, per kind. 0 at 1.5.1. NON-ZERO at
+#      1.5.2+ is EXPECTED (markIfInfoPermanentlyUnanswerable fired) and is no defect.
+#   2. MUST-BE-ABSENT (the one that can fail): no such line may belong to a kind whose
+#      ExistenceAnswerable condition is status "True". That kind's existence CAN be
+#      read, so "and never will" on it means upstream's permanent marking is too broad
+#      -- a defect in upstream's fix. The answerable set is DERIVED FROM THE CLUSTER
+#      (each CR's ExistenceAnswerable condition), never named here. A CR with no such
+#      condition contributes VOID, never "absent".
+#   CONTROL: at least one "and never will" line with an error field. Zero such lines
+#   voids BOTH readings (the field reader may be dead); it never prints 0.
+# A line is attributed to a kind by the exact CR name (bounded by non-name chars) in
+# any string value, or by a kind/Kind field equal to the Kind. A qualifying line naming
+# no probe CR is UNATTRIBUTED and voids reading 2 (it might be the answerable kind).
+# ni_read <logtext> <spec: one "Kind=state=crname" per line, state True|False|other>
+# -> lines: "kind<TAB>Kind<TAB>count<TAB>answerable|unanswerable|unknown",
+#           "control<TAB>never<TAB>witherror<TAB>named<TAB>unattributed",
+#           "COUNT<TAB>token", "ABSENT<TAB>token"
+NI_NEEDLE="getting REST client info"
+NI_TAB=$(printf '\t')
+ni_read() {
+  NI_SPEC="$2" NI_NEEDLE="$NI_NEEDLE" python3 -I -c '
+import json, os, re, sys
+needle = os.environ["NI_NEEDLE"]
+kinds = []
+for ln in os.environ["NI_SPEC"].splitlines():
+    if not ln.strip():
+        continue
+    k, st, crn = (ln.split("=", 2) + ["", ""])[:3]
+    kinds.append((k, "answerable" if st == "True" else "unanswerable" if st == "False" else "unknown", crn))
+pats = {k: re.compile(r"(?<![A-Za-z0-9-])" + re.escape(crn) + r"(?![A-Za-z0-9-])") for k, _, crn in kinds if crn}
+def strings(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for v in o.values():
+            yield from strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from strings(v)
+never = witherr = named = unattr = 0
+counts = {k: 0 for k, _, _ in kinds}
+for raw in sys.stdin.read().splitlines():
+    raw = raw.strip()
+    if not raw.startswith("{"):
+        continue
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        continue
+    if not isinstance(d, dict):
+        continue
+    msg = d.get("msg", d.get("message", ""))
+    if not isinstance(msg, str) or "and never will" not in msg:
+        continue
+    never += 1
+    err = d.get("error")
+    if err is None or err == "" or err == {} or err == []:
+        continue
+    witherr += 1
+    etxt = err if isinstance(err, str) else json.dumps(err)
+    if needle not in etxt:
+        continue
+    named += 1
+    vals = list(strings(d))
+    kf = d.get("kind", d.get("Kind"))
+    hit = False
+    for k, _, _ in kinds:
+        if (k in pats and any(pats[k].search(v) for v in vals)) or kf == k:
+            counts[k] += 1
+            hit = True
+    if not hit:
+        unattr += 1
+for k, st, _ in kinds:
+    print("kind\t%s\t%d\t%s" % (k, counts[k], st))
+print("control\t%d\t%d\t%d\t%d" % (never, witherr, named, unattr))
+if witherr == 0:
+    print("COUNT\tVOID:no-and-never-will-line-carries-an-error-field(%d and-never-will lines)" % never)
+    print("ABSENT\tVOID:no-and-never-will-line-carries-an-error-field(%d and-never-will lines)" % never)
+    sys.exit(0)
+print("COUNT\tOBSERVED:%d(%s)" % (named, ",".join("%s=%d" % (k, counts[k]) for k, _, _ in kinds)))
+bad = [(k, counts[k]) for k, st, _ in kinds if st == "answerable" and counts[k] > 0]
+unk = [k for k, st, _ in kinds if st == "unknown"]
+nans = [k for k, st, _ in kinds if st == "answerable"]
+if bad:
+    print("ABSENT\tFINDING:ANSWERABLE-KIND-MARKED-UNANSWERABLE(%s)" % ",".join("%s=%d" % b for b in bad))
+elif unk:
+    print("ABSENT\tVOID:no-ExistenceAnswerable-condition-on(%s)" % ",".join(unk))
+elif unattr:
+    print("ABSENT\tVOID:%d-qualifying-line(s)-name-no-probe-CR" % unattr)
+elif not nans:
+    print("ABSENT\tVOID:no-kind-reports-ExistenceAnswerable=True(nothing-to-be-absent)")
+else:
+    print("ABSENT\tPASS:none-of(%s)-named" % ",".join(nans))
+' <<<"$1"
+}
+# ni_line <crname> <JSON error value> -> one fixture log line (self-test only).
+ni_line() { printf '{"level":"info","msg":"cannot determine creation result, and never will: x","name":"%s","error":%s}\n' "$1" "$2"; }
+# ni_token <ni_read output> <COUNT|ABSENT> -> that reading's token.
+ni_token() { printf '%s\n' "$1" | awk -F"$NI_TAB" -v w="$2" '$1==w {print $2; exit}'; }
+# ni_rc <ABSENT token> -> 6 FINDING | 3 VOID | 0 PASS. The COUNT reading never sets an
+# exit code; a control VOID reaches here because the ABSENT token carries it too.
+ni_rc() { case "$1" in FINDING:*) printf 6 ;; PASS:*) printf 0 ;; *) printf 3 ;; esac; }
+# ni_answerability <CR json> -> True|False|missing (the ExistenceAnswerable condition's status).
+ni_answerability() {
+  printf '%s\n' "$1" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    c = [x for x in (d.get("status") or {}).get("conditions") or [] if isinstance(x, dict) and x.get("type") == "ExistenceAnswerable"]
+    print(c[0].get("status") if c and c[0].get("status") in ("True", "False") else "missing")
+except Exception:
+    print("missing")
+'
 }
 
 # starting_debug <logtext> -> the `debug` value of each Starting line (true|false).
@@ -948,6 +1080,59 @@ og-probe-a is first on this line
   t "judge: marked, nothing, capture unreadable -> VOID even past the bound" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past)"
   t "judge: marker unreadable -> VOID" VOID:marker-unreadable "$(esc_judge '?' 0 0 0 1 1 past)"
 
+  # THE ERROR-FIELD READING. Fixtures are real-shape JSON log lines. The arm that proves
+  # the must-be-absent check CAN FAIL is "answerable kind + 'getting REST client info'
+  # -> FINDING"; its twin with the kind unanswerable must NOT, so the two differ ONLY in
+  # the cluster-derived state.
+  local NI_A NI_U NI_SPEC_BOTH NI_REST NI_FIND NI_OTHER
+  NI_A=og-probe-computevolumeattachment; NI_U=og-probe-instance
+  NI_SPEC_BOTH=$'Instance=False=og-probe-instance\nComputeVolumeAttachment=True=og-probe-computevolumeattachment'
+  NI_REST='"getting REST client info: no secret"'
+  NI_FIND='"existence check: this kind declares no findby verb, so existence cannot be read"'
+  NI_OTHER='"making request: Get https://nova.invalid"'
+  t "ni: unanswerable kind + 'getting REST client info' -> COUNTED, observation only" \
+    "OBSERVED:1(Instance=1,ComputeVolumeAttachment=0)" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_REST")"$'\n'"$(ni_line "$NI_A" "$NI_FIND")" "$NI_SPEC_BOTH")" COUNT)"
+  t "ni: ... and that is NOT a finding (must-be-absent PASS, exit 0)" "PASS:none-of(ComputeVolumeAttachment)-named 0" \
+    "$(r=$(ni_read "$(ni_line "$NI_U" "$NI_REST")"$'\n'"$(ni_line "$NI_A" "$NI_FIND")" "$NI_SPEC_BOTH"); a=$(ni_token "$r" ABSENT); printf '%s %s' "$a" "$(ni_rc "$a")")"
+  t "ni: ANSWERABLE kind + 'getting REST client info' -> FINDING, exit 6 (the arm that proves the check can fail)" \
+    "FINDING:ANSWERABLE-KIND-MARKED-UNANSWERABLE(ComputeVolumeAttachment=1) 6" \
+    "$(r=$(ni_read "$(ni_line "$NI_A" "$NI_REST")"$'\n'"$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH"); a=$(ni_token "$r" ABSENT); printf '%s %s' "$a" "$(ni_rc "$a")")"
+  t "ni: the finding is its own verdict, never the escalation's NOT-FIRED-PAST-BOUND" 0 \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_A" "$NI_REST")"$'\n'"$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH")" ABSENT | grep -c 'NOT-FIRED' || true)"
+  t "ni: same line, state flipped (VolumeAttachment False, Instance True) -> the finding disappears (state is what discriminates)" "PASS" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_A" "$NI_REST")"$'\n'"$(ni_line "$NI_U" "$NI_FIND")" $'Instance=True=og-probe-instance\nComputeVolumeAttachment=False=og-probe-computevolumeattachment')" ABSENT | cut -d: -f1)"
+  t "ni: answerable kind with an error naming SOMETHING ELSE -> NOT a finding (specific to this error)" "PASS" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_A" "$NI_OTHER")"$'\n'"$(ni_line "$NI_U" "$NI_REST")" "$NI_SPEC_BOTH")" ABSENT | cut -d: -f1)"
+  t "ni: zero 'and never will' lines -> VOID for BOTH readings, never 0" "VOID VOID" \
+    "$(r=$(ni_read '{"level":"info","msg":"Starting."}' "$NI_SPEC_BOTH"); printf '%s %s' "$(ni_token "$r" COUNT | cut -d: -f1)" "$(ni_token "$r" ABSENT | cut -d: -f1)")"
+  t "ni: 'and never will' lines but NONE carries an error field -> VOID for both (the control)" "VOID VOID" \
+    "$(r=$(ni_read '{"msg":"cannot determine creation result, and never will: x","name":"og-probe-instance"}' "$NI_SPEC_BOTH"); printf '%s %s' "$(ni_token "$r" COUNT | cut -d: -f1)" "$(ni_token "$r" ABSENT | cut -d: -f1)")"
+  t "ni: an EMPTY error field does not satisfy the control" VOID \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" '""')" "$NI_SPEC_BOTH")" ABSENT | cut -d: -f1)"
+  t "ni: a lone line WITH an error field (any content) satisfies the control: count 0 is a readable 0" "OBSERVED:0(Instance=0,ComputeVolumeAttachment=0)" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH")" COUNT)"
+  t "ni: CR with NO ExistenceAnswerable condition -> VOID for that CR (neither answerable nor unanswerable)" \
+    "VOID:no-ExistenceAnswerable-condition-on(ComputeVolumeAttachment)" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" $'Instance=False=og-probe-instance\nComputeVolumeAttachment=missing=og-probe-computevolumeattachment')" ABSENT)"
+  t "ni: ... and a finding still outranks that VOID" "FINDING" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_A" "$NI_REST")" $'Instance=missing=og-probe-instance\nComputeVolumeAttachment=True=og-probe-computevolumeattachment')" ABSENT | cut -d: -f1)"
+  t "ni: no kind reports ExistenceAnswerable=True -> VOID (nothing could have failed), not PASS" "VOID" \
+    "$(ni_token "$(ni_read "$(ni_line "$NI_U" "$NI_FIND")" 'Instance=False=og-probe-instance')" ABSENT | cut -d: -f1)"
+  t "ni: a qualifying line naming no probe CR -> VOID for reading 2 (it may be the answerable kind)" "VOID" \
+    "$(ni_token "$(ni_read "$(ni_line og-other "$NI_REST")"$'\n'"$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH")" ABSENT | cut -d: -f1)"
+  t "ni: CR name is matched bounded: og-probe-instancex is NOT counted for Instance (it is unattributed)" "OBSERVED:1(Instance=0,ComputeVolumeAttachment=0)" \
+    "$(ni_token "$(ni_read "$(ni_line og-probe-instancex "$NI_REST")"$'\n'"$(ni_line "$NI_U" "$NI_FIND")" "$NI_SPEC_BOTH")" COUNT)"
+  t "ni: attribution by a kind field when no CR name is present" "FINDING" \
+    "$(ni_token "$(ni_read '{"msg":"cannot determine creation result, and never will: x","kind":"ComputeVolumeAttachment","error":"getting REST client info: x"}' "$NI_SPEC_BOTH")" ABSENT | cut -d: -f1)"
+  t "ni: non-JSON noise and 'message' key are handled" "OBSERVED:1(Instance=1,ComputeVolumeAttachment=0)" \
+    "$(ni_token "$(ni_read $'E1129 klog line\n{"message":"x, and never will: y","name":"og-probe-instance","error":"getting REST client info"}' "$NI_SPEC_BOTH")" COUNT)"
+  t "ni: COUNT and ABSENT stay distinct tokens (OBSERVED vs PASS/FINDING/VOID)" "OBSERVED PASS" \
+    "$(r=$(ni_read "$(ni_line "$NI_U" "$NI_REST")" "$NI_SPEC_BOTH"); printf '%s %s' "$(ni_token "$r" COUNT | cut -d: -f1)" "$(ni_token "$r" ABSENT | cut -d: -f1)")"
+  t "ni_rc: FINDING 6, PASS 0, VOID 3, anything else 3" "6 0 3 3" "$(ni_rc FINDING:x) $(ni_rc PASS:x) $(ni_rc VOID:x) $(ni_rc '')"
+  t "ni_answerability: True / False / absent condition / garbage" "True False missing missing" \
+    "$(ni_answerability '{"status":{"conditions":[{"type":"ExistenceAnswerable","status":"True"}]}}') $(ni_answerability '{"status":{"conditions":[{"type":"ExistenceAnswerable","status":"False"}]}}') $(ni_answerability '{"status":{"conditions":[{"type":"Ready","status":"True"}]}}') $(ni_answerability 'nope')"
+
   # THE DELIVERY GATE. requested vs what Starting.'s createOutcomeUnresolvedAfter reads.
   t "gate: requested 60s, Starting reads 60s -> PROCEED" PROCEED "$(bound_gate 60s 60s | cut -d: -f1)"
   t "gate: requested 60s, Starting reads 1m0s (Go formatting) -> PROCEED" PROCEED "$(bound_gate 60s 1m0s | cut -d: -f1)"
@@ -1247,11 +1432,13 @@ printf '  event source: kubectl get events -n %s -o json   rc=%s readable=%s\n' 
 
 NOW=$(date +%s)
 n_marked=0; n_unmarked=0; ctl_tok=()
+NI_SPEC_LIVE=""
 printf '  bound used for marker-age classification: %ss (+%ss resync +%ss slack)\n' "$BOUND" "$ESC_RESYNC" "$ESC_SLACK"
 while IFS= read -r k; do
   n=$(cr_name "$k")
   jc=$(K -n "$NS" get "${k,,}.${GROUP}" "$n" -o json 2>/dev/null || true)
   ann=$(annotations "$jc")
+  NI_SPEC_LIVE+="${k}=$(ni_answerability "$jc")=${n}"$'\n'
   mk=$(kv marker "$ann"); [ "$ann" != unreadable ] || mk='?'
   rr=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].reason) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
   rmsg=$(jq -r '([.status.conditions[]? | select(.type=="Ready")][0].message) // "none"' <<<"$jc" 2>/dev/null || echo unreadable)
@@ -1285,6 +1472,21 @@ while IFS= read -r k; do
   printf '  %-34s provider log lines naming this CR: %s%s\n' "$k/$n" "$(printf '%s\n' "$rep" | sed -n 1p)" "$([ "$TOTAL_LOG" -gt 0 ] || printf "  (VOID: total is 0)")"
   printf '%s\n' "$rep" | sed -n '2,$p'
 done < <(kinds)
+
+say "ERROR-FIELD READING (oasgen >= 1.5.2 markIfInfoPermanentlyUnanswerable): two readings over the provider log, kept distinct"
+NI_OUT=$(ni_read "$LOGALL" "$NI_SPEC_LIVE")
+printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="kind" {printf "  %-24s lines naming getting-REST-client-info: %s   cluster ExistenceAnswerable => %s\n", $2, $3, $4}'
+printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="control" {printf "  control: %s and-never-will line(s), %s with an error field, %s of those naming the string, %s unattributed\n", $2, $3, $4, $5}'
+NI_COUNT=$(ni_token "$NI_OUT" COUNT)
+NI_ABSENT=$(ni_token "$NI_OUT" ABSENT)
+printf '  READING 1 (COUNT, observation only, never pass or fail): %s\n' "$NI_COUNT"
+printf '    0 is the oasgen 1.5.1 baseline; a NON-ZERO count at 1.5.2+ is EXPECTED (markIfInfoPermanentlyUnanswerable fired) and is NOT a defect.\n'
+case "$NI_ABSENT" in
+  FINDING:*) bad "READING 2 (MUST-BE-ABSENT) ${NI_ABSENT}: an existence-ANSWERABLE kind (ExistenceAnswerable=True on the cluster) was logged 'and never will' with a 'getting REST client info' error. The permanent-unanswerable marking is too broad -- a defect in upstream's fix (oasgen exists.go), not in this chart." ;;
+  PASS:*) ok "READING 2 (MUST-BE-ABSENT) ${NI_ABSENT}" ;;
+  *) printf '\033[33m  READING 2 (MUST-BE-ABSENT) %s -- VOID, NOT a pass and NOT "absent".\033[0m\n' "$NI_ABSENT" >&2 ;;
+esac
+NI_RC=$(ni_rc "$NI_ABSENT")
 
 say "CREDENTIAL CANARY (the Secret's literal value must appear in NO provider log line)"
 CANARY=skipped
@@ -1369,8 +1571,9 @@ esac
 # Findings outrank voids, status or escalation; the status finding keeps exit 1.
 if [ "$rc" -eq 1 ]; then final=1
 elif [ "$esc_rc" -eq 4 ]; then final=4
+elif [ "$NI_RC" -eq 6 ]; then final=6
 elif [ "${CANARY%%:*}" = FINDING ]; then final=5
-elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ] || [ "${CANARY%%:*}" = VOID ]; then final=3
+elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ] || [ "$NI_RC" -eq 3 ] || [ "${CANARY%%:*}" = VOID ]; then final=3
 else final=0; fi
 if [ -n "$WIRE" ]; then
   wiring_banner
