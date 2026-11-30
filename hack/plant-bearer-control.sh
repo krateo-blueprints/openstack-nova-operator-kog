@@ -34,6 +34,12 @@
 set -uo pipefail
 export LC_ALL=C
 
+# shellcheck source=hack/lib/self-test-guard.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/self-test-guard.sh" || {
+  printf 'could not source lib/self-test-guard.sh, so the self-test has no ordering guard.\n' >&2
+  exit 3
+}
+
 BNS=bearer-ctl
 GROUP=bearerctl.probe.krateo.io
 # A DIGIT in the Kind on purpose: hack/probe-apikey-rbac.sh discovers
@@ -140,8 +146,10 @@ classify() {
   esac
 }
 
-if [ "${1:-}" = "--self-test" ]; then
-  fails=0
+# A function, so the dispatch below is one line and hack/check-arm-crash-safety.py can find it.
+self_test() {
+  assert_arms_callable
+  local fails=0
   t() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  *** WRONG: $1 (want $2 got $3)"; fails=$((fails+1)); fi; }
   f=$(fragment)
   t "fragment declares a bearer scheme" yes "$(printf '%s' "$f" | grep -q 'scheme: bearer' && echo yes || echo no)"
@@ -166,12 +174,42 @@ if [ "${1:-}" = "--self-test" ]; then
   t "a failing annotate counts 0 touched" 0 "$TOUCHED"
   t "pick_controller: nothing selected stays EMPTY (unread)" "" "$(pick_controller "")"
   t "pick_controller: returns what the selector returned, not a name" "deployment.apps/x-controller" "$(pick_controller $'deployment.apps/x-controller\ndeployment.apps/y')"
-  if [ "$fails" -ne 0 ]; then echo "--- FAIL: $fails arm(s) ---"; exit 1; fi
-  echo "--- all arms pass ---"; exit 0
-fi
+
+  # THE REAL ENTRY POINT, through the argument shape the workflow passes (<kubeconfig> <context>). Both hooks
+  # fire before any cluster work. A crash must exit 3 (VOID), never 1; a genuine verdict exit 1 must survive.
+  local self="${BASH_SOURCE[0]}" crash_rc finding_rc
+  PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; crash_rc=$?
+  t "entry point: an unbound-variable crash exits 3 (VOID), never 1" 3 "$crash_rc"
+  PROBE_SELFTEST_FINDING=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; finding_rc=$?
+  t "entry point: a genuine verdict exit 1 is kept as 1 (the guard does not swallow findings)" 1 "$finding_rc"
+  t "entry point: the crash message says nothing was measured" 1 \
+    "$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx 2>&1 | grep -c 'INSTRUMENT CRASHED.*NOTHING was measured' || true)"
+
+  if [ "$fails" -ne 0 ]; then echo "--- FAIL: $fails arm(s) ---"; return 1; fi
+  echo "--- all arms pass ---"; return 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
 
 KUBECONFIG_PATH="${1:-}"; CONTEXT="${2:-}"
 [ -n "$KUBECONFIG_PATH" ] && [ -n "$CONTEXT" ] || { echo "usage: plant-bearer-control.sh <kubeconfig> <context>" >&2; exit 2; }
+# A CRASH IS A VOID, NEVER A FINDING. The workflow maps exit 1 to "BEARER GRANT NOT RECORDED (the workflow reads rc 1 as a VOID at the control)", and an unbound variable
+# (`set -u`), a `${1:?}` or a `fail` before any verdict also exit 1. The only legitimate exit 1 is the
+# verdict's own, which sets VERDICT_REACHED first; an exit 1 without it is an instrument failure and is
+# rewritten to 3 (VOID). Enforced for every arm by hack/check-arm-crash-safety.py.
+VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
+crash_guard() {
+  local rc=$?
+  if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then
+    printf '\n\033[33mVOID: the INSTRUMENT CRASHED (exit 1 before any verdict was reached). NOTHING was measured. This is not a finding and not a pass.\033[0m\n' >&2
+    exit 3
+  fi
+}
+trap crash_guard EXIT
+# Test-only hooks, evaluated before anything else runs, so the self-test can drive the REAL entry point.
+[ -z "${PROBE_SELFTEST_CRASH:-}" ] || : "${UNSET_ON_PURPOSE}"
+[ -z "${PROBE_SELFTEST_FINDING:-}" ] || { VERDICT_REACHED=1; exit 1; }
 K() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$CONTEXT" "$@"; }
 void() { echo "VOID (bearer control): $1" >&2; exit 3; }
 
@@ -265,6 +303,6 @@ fi
 echo "  bearer grant recorded: $REC; controller can-i: $CANI"
 case "$(classify "$REC" "$CANI")" in
   recorded) echo "BEARER GRANT RECORDED AND READABLE -- the grant path RAN in this cluster"; exit 0 ;;
-  not-recorded) echo "BEARER GRANT NOT RECORDED -- the grant path did not run here, so an apiKey silence is NOT attributable" >&2; exit 1 ;;
+  not-recorded) echo "BEARER GRANT NOT RECORDED -- the grant path did not run here, so an apiKey silence is NOT attributable" >&2; VERDICT_REACHED=1; exit 1 ;;
   *) void "the bearer grant or can-i could not be read" ;;
 esac

@@ -266,6 +266,21 @@ selftest() {
   want=ComputeFlavorConfiguration$'\t'g$'\t'v1
   if [ "$sample" = "$want" ]; then say "filter keeps ComputeFlavor, excludes Bearer2Ctl / ComputeV2Server / Foo-Bar  ok"
   else say "filter returned '$sample'  *** WRONG (widened or broken) ***"; fails=$((fails+1)); fi
+  # THE REAL ENTRY POINT, through the argument shape the workflow passes (<kubeconfig> <context> <ns>). Both
+  # hooks fire before any cluster work. A crash must exit 9 (this probe's VOID), never 1 (found:other, which
+  # the workflow reads as "oasgen FAILS ... Do not pin it"); a genuine verdict exit 1 must survive.
+  local self="${BASH_SOURCE[0]}" crash_rc finding_rc crash_msg
+  PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx ns >/dev/null 2>&1; crash_rc=$?
+  if [ "$crash_rc" -eq 9 ]; then say "entry point: an unbound-variable crash exits 9 (VOID), never 1  ok"
+  else say "entry point: the crash exited $crash_rc, not 9  *** WRONG ***"; fails=$((fails+1)); fi
+  PROBE_SELFTEST_FINDING=1 bash "$self" /nonexistent ctx ns >/dev/null 2>&1; finding_rc=$?
+  if [ "$finding_rc" -eq 1 ]; then say "entry point: a genuine verdict exit 1 is kept as 1  ok"
+  else say "entry point: the verdict exit became $finding_rc  *** WRONG ***"; fails=$((fails+1)); fi
+  crash_msg=$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx ns 2>&1 || true)
+  case "$crash_msg" in
+    *"INSTRUMENT CRASHED"*"NOTHING was measured"*) say "entry point: the crash message says nothing was measured  ok" ;;
+    *) say "entry point: the crash message is missing  *** WRONG ***"; fails=$((fails+1)) ;;
+  esac
   if [ "$fails" -ne 0 ]; then printf '\n  --- FAIL: %s arm(s) ---\n' "$fails"; return 1; fi
   printf '\n  --- all arms pass ---\n'
   return 0
@@ -280,6 +295,24 @@ if [ "${1:-}" = "--self-test" ]; then selftest; exit $?; fi
   echo "a shared machine reaches real remote clusters." >&2
   exit 2
 }
+# A CRASH IS A VOID, NEVER A FINDING. The workflow maps exit 1 to "oasgen FAILS ... Do not pin it", and an unbound variable
+# (`set -u`), a `${1:?}` or a `fail` before any verdict also exit 1. The only legitimate exit 1 is the
+# verdict's own, which sets VERDICT_REACHED first; an exit 1 without it is an instrument failure and is
+# rewritten to 3 (VOID). Enforced for every arm by hack/check-arm-crash-safety.py.
+VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
+crash_guard() {
+  local rc=$?
+  if [ -n "${EXIT_CLEANUP:-}" ]; then "$EXIT_CLEANUP"; fi
+  if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then
+    printf '\n\033[33mVOID: the INSTRUMENT CRASHED (exit 1 before any verdict was reached). NOTHING was measured. This is not a finding and not a pass.\033[0m\n' >&2
+    exit 9
+  fi
+}
+trap crash_guard EXIT
+# Test-only hooks, evaluated before anything else runs, so the self-test can drive the REAL entry point.
+[ -z "${PROBE_SELFTEST_CRASH:-}" ] || : "${UNSET_ON_PURPOSE}"
+[ -z "${PROBE_SELFTEST_FINDING:-}" ] || { VERDICT_REACHED=1; exit 1; }
 
 bold "preconditions -- each failure says what it means"
 K version --request-timeout=10s >/dev/null 2>&1 || \
@@ -342,7 +375,7 @@ bold "CONTROLS -- can-i must be able to say both yes and no here"
 # accident proves nothing.
 NEG_SA="system:serviceaccount:$NS:probe-rbac-nobody"
 K -n "$NS" create serviceaccount probe-rbac-nobody >/dev/null 2>&1 || true
-# shellcheck disable=SC2329  # invoked by the EXIT trap on the next line
+# shellcheck disable=SC2329  # invoked indirectly through EXIT_CLEANUP by crash_guard (the ONE EXIT trap)
 cleanup() {
   K -n "$NS" delete serviceaccount probe-rbac-nobody --ignore-not-found >/dev/null 2>&1 || true
   K -n "$NS" delete secret probe-rbac-token --ignore-not-found >/dev/null 2>&1 || true
@@ -351,7 +384,8 @@ cleanup() {
     K -n "$NS" delete "${row%%$'\t'*}" probe-rbac-cfg --ignore-not-found >/dev/null 2>&1 || true
   done
 }
-trap cleanup EXIT
+# Hooked into the ONE EXIT trap (crash_guard, installed after the usage check) rather than owning a second one.
+EXIT_CLEANUP=cleanup
 
 # A cluster-admin-ish principal must read yes, or can-i is not answering.
 POS=$(classify_cani "$(K auth can-i get secrets -n "$NS" 2>/dev/null)")
@@ -492,6 +526,7 @@ if ! wait_for "oasgen to record an authSecretRBAC grant" 100 3 _claimed; then
   say "is longer than the provider's own ~180s requeue period."
   say "This is the GRANT PATH not running -- a different defect from a grant"
   say "that is insufficient, and it must not be reported as the 0.54.0 class."
+  VERDICT_REACHED=1
   exit 1
 fi
 CLAIMED=$(K -n "$NS" get restdefinitions.ogen.krateo.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.authSecretRBACNamespaces} {end}' 2>/dev/null)
@@ -557,6 +592,7 @@ bold "VERDICT"
 if [ "$FINDINGS" -gt 0 ]; then
   bad "$FINDINGS of $EXAMINED controller ServiceAccount(s) cannot read Secrets."
   say "This is the shape of the 0.54.0 break. Do NOT pin this oasgen version."
+  VERDICT_REACHED=1
   exit 1
 fi
 if [ "$NOTREADY" -gt 0 ]; then
@@ -564,6 +600,7 @@ if [ "$NOTREADY" -gt 0 ]; then
   say "Permission is necessary and not sufficient. This is a TIMEOUT on"
   say "reconvergence after a forced reconcile, not a snapshot of a transient:"
   say "read the controller log for the reason."
+  VERDICT_REACHED=1
   exit 1
 fi
 ok "apiKey RBAC: $EXAMINED controller(s) can read Secrets, ${#RDS[@]} definitions Ready, controls both directions."

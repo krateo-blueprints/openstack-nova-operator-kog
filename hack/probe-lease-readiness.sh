@@ -348,6 +348,17 @@ self_test() {
   t "000 is UNREACHABLE, not notready" unreachable "$(readyz_class 000)"
   t "404 is UNREACHABLE, not notready" unreachable "$(readyz_class 404)"
 
+
+  # THE REAL ENTRY POINT, through the argument shape the workflow passes (<kubeconfig> <context>). Both hooks
+  # fire before any cluster work. A crash must exit 3 (VOID), never 1; a genuine verdict exit 1 must survive.
+  local self="${BASH_SOURCE[0]}" crash_rc finding_rc
+  PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; crash_rc=$?
+  t "entry point: an unbound-variable crash exits 3 (VOID), never 1" 3 "$crash_rc"
+  PROBE_SELFTEST_FINDING=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; finding_rc=$?
+  t "entry point: a genuine verdict exit 1 is kept as 1 (the guard does not swallow findings)" 1 "$finding_rc"
+  t "entry point: the crash message says nothing was measured" 1 \
+    "$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx 2>&1 | grep -c 'INSTRUMENT CRASHED.*NOTHING was measured' || true)"
+
   printf '\n  %d passed, %d failed\n' "$pass" "$fail_n"
   [ "$fail_n" -eq 0 ] || fail "a verdict function is wrong, so no cluster reading would be readable"
   ok "the window derivation and all three verdict parsers discriminate in both directions"
@@ -358,6 +369,24 @@ self_test() {
 KUBECONFIG_PATH="${1:?usage: probe-lease-readiness.sh <kubeconfig> <context> [namespace] | --self-test}"
 CONTEXT="${2:?usage: probe-lease-readiness.sh <kubeconfig> <context> [namespace] | --self-test}"
 NS="${3:-krateo-system}"
+# A CRASH IS A VOID, NEVER A FINDING. The workflow maps exit 1 to "A REAL FINDING", and an unbound variable
+# (`set -u`), a `${1:?}` or a `fail` before any verdict also exit 1. The only legitimate exit 1 is the
+# verdict's own, which sets VERDICT_REACHED first; an exit 1 without it is an instrument failure and is
+# rewritten to 3 (VOID). Enforced for every arm by hack/check-arm-crash-safety.py.
+VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
+crash_guard() {
+  local rc=$?
+  if [ -n "${EXIT_CLEANUP:-}" ]; then "$EXIT_CLEANUP"; fi
+  if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then
+    printf '\n\033[33mVOID: the INSTRUMENT CRASHED (exit 1 before any verdict was reached). NOTHING was measured. This is not a finding and not a pass.\033[0m\n' >&2
+    exit 3
+  fi
+}
+trap crash_guard EXIT
+# Test-only hooks, evaluated before anything else runs, so the self-test can drive the REAL entry point.
+[ -z "${PROBE_SELFTEST_CRASH:-}" ] || : "${UNSET_ON_PURPOSE}"
+[ -z "${PROBE_SELFTEST_FINDING:-}" ] || { VERDICT_REACHED=1; exit 1; }
 K() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$CONTEXT" "$@"; }
 
 # shellcheck source=hack/lib/wait.sh
@@ -785,7 +814,9 @@ restore() {
     "$RESTORE_APPLY_RC" "$v"
   [ "$v" = yes ] || printf '\033[31m    THE GRANT IS NOT BACK -- residue, and it is mine, not theirs\033[0m\n'
 }
-trap restore EXIT
+# The restore is hooked into the ONE EXIT trap (crash_guard, installed at the top) rather than owning a
+# second trap: a trap that replaced it, or a `trap - EXIT` that cleared it, would drop the crash guard.
+EXIT_CLEANUP=restore
 
 [ "$PATCH_RC" -eq 0 ] || void "the patch removing rule ${TARGET_IDX} of ${TARGET} failed,
   so nothing was broken and nothing is being measured."
@@ -888,7 +919,7 @@ fi
 
 say "RESTORE -- and prove it took, because residue is indistinguishable from a defect"
 restore
-trap - EXIT
+EXIT_CLEANUP=   # restored and proven above; the guard stays installed
 # shellcheck disable=SC2329  # invoked indirectly, as wait_for's "$@"
 _subj_recovered() { [ "$(readyz_class "$(readyz_of "$SUBJ_DEP")")" = ready ]; }
 if wait_for "the subject's /readyz to return 200 again" 12 5 _subj_recovered; then
@@ -1012,4 +1043,5 @@ if [ "$RZ_VERDICT" = notready ] && [ "${POD_VERDICT:-}" = notready ] \
   printf '\033[33m  BOTH CHANNELS CONFIRMED; the TEARDOWN failed and that is mine.\033[0m\n'
   exit 4
 fi
+VERDICT_REACHED=1
 exit 1

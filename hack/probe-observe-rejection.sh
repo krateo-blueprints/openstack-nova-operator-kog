@@ -402,6 +402,17 @@ logs=$(printf '%s\n' "$kcalls" | grep -cE 'logs "\$pod"' || true)"
   t "the one unwrapped invocation is the named predicate body" 1 \
     "$(printf '%s\n' "$invokes" | grep -v 'wait_for' | grep -c '_y648_probe_get() {' || true)"
 
+
+  # THE REAL ENTRY POINT, through the argument shape the workflow passes (<kubeconfig> <context>). Both hooks
+  # fire before any cluster work. A crash must exit 3 (VOID), never 1; a genuine verdict exit 1 must survive.
+  local self="${BASH_SOURCE[0]}" crash_rc finding_rc
+  PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; crash_rc=$?
+  t "entry point: an unbound-variable crash exits 3 (VOID), never 1" 3 "$crash_rc"
+  PROBE_SELFTEST_FINDING=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; finding_rc=$?
+  t "entry point: a genuine verdict exit 1 is kept as 1 (the guard does not swallow findings)" 1 "$finding_rc"
+  t "entry point: the crash message says nothing was measured" 1 \
+    "$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx 2>&1 | grep -c 'INSTRUMENT CRASHED.*NOTHING was measured' || true)"
+
   printf '\n  %d passed, %d failed\n' "$pass" "$fail_n"
   [ "$fail_n" -eq 0 ] || fail "the classifier is wrong; no cluster result would be readable"
   ok "classifier distinguishes recreated / observed / silent / other"
@@ -772,6 +783,23 @@ fi
 KUBECONFIG_PATH="${1:?usage: probe-observe-rejection.sh <kubeconfig> <context> [namespace] | --self-test}"
 CONTEXT="${2:?usage: probe-observe-rejection.sh <kubeconfig> <context> [namespace] | --self-test}"
 NS="${3:-krateo-system}"
+# A CRASH IS A VOID, NEVER A FINDING. The workflow maps exit 1 to "a FINDING", and an unbound variable
+# (`set -u`), a `${1:?}` or a `fail` before any verdict also exit 1. The only legitimate exit 1 is the
+# verdict's own, which sets VERDICT_REACHED first; an exit 1 without it is an instrument failure and is
+# rewritten to 3 (VOID). Enforced for every arm by hack/check-arm-crash-safety.py.
+VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
+crash_guard() {
+  local rc=$?
+  if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then
+    printf '\n\033[33mVOID: the INSTRUMENT CRASHED (exit 1 before any verdict was reached). NOTHING was measured. This is not a finding and not a pass.\033[0m\n' >&2
+    exit 3
+  fi
+}
+trap crash_guard EXIT
+# Test-only hooks, evaluated before anything else runs, so the self-test can drive the REAL entry point.
+[ -z "${PROBE_SELFTEST_CRASH:-}" ] || : "${UNSET_ON_PURPOSE}"
+[ -z "${PROBE_SELFTEST_FINDING:-}" ] || { VERDICT_REACHED=1; exit 1; }
 K() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$CONTEXT" "$@"; }
 
 [ -f chart/Chart.yaml ] || fail "run me from the repo root"
@@ -1863,6 +1891,7 @@ case "$ARM_Z" in leaked-*) Z_FAIL=yes ;; *) Z_FAIL=no ;; esac
 case "$ARM_648" in waits-for-resync) F648=yes ;; *) F648=no ;; esac
 if [ "$ARM_X" = recreated ] || [ "$ARM_Y" = recreated ] || [ "$Z_FAIL" = yes ] \
    || [ "$F648" = yes ]; then
+  VERDICT_REACHED=1
   exit 1
 fi
 exit 0
