@@ -173,6 +173,28 @@ jobs:
           python3 hack/drift-empty-arm.py --self-test
           python3 hack/create-unresolved-answerable-arm.py --self-test
 
+      # A CRASHED ARM MUST NOT PRINT A FINDING. hack/drift-empty-arm.py died with a NameError (runs 46433480539 and
+      # 46433709946); Python exits 1 on any uncaught exception, the workflow's `case` mapped 1 to "FINDING", and a broken
+      # instrument printed the strongest verdict in its vocabulary. Two sibling arms had the same defect, and none was
+      # found by a check. This gate reads EVERY dispatchable arm (workflow + the hack/ script behind its exit-code case)
+      # and reports COMPLIANT / VIOLATION / CANNOT-DETERMINE per arm; the last two both FAIL the build, and there is no
+      # exemption list. Rule 1: a crash cannot reach a verdict code. Rule 2: the self-test drives the real entry point.
+      # Offline, no cluster, well under a second. Its --self-test carries a violating fixture per rule, a compliant one,
+      # an unanalysable one, and a mutation proof (a no-op'd rule accepts the violating fixture).
+      - name: Arm crash-safety gate (hack/check-arm-crash-safety.py)
+        run: |
+          set -uo pipefail
+          export LC_ALL=C
+          python3 hack/check-arm-crash-safety.py --self-test
+          rc=0
+          python3 hack/check-arm-crash-safety.py || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::error::an arm can print a verdict on a crash, or its self-test does not drive the real entry point (read the VIOLATION lines)"; exit 1 ;;
+            3) echo "::error::an arm is CANNOT-DETERMINE. That is NOT compliant: make it analysable or fix it. There is no exemption."; exit 1 ;;
+            *) echo "::error::the gate itself could not run (exit $rc): nothing was checked, which is not a pass"; exit 1 ;;
+          esac
+
       # assert-release-cd.py REFUSES A BAD RELEASE ASSET, and until its --self-test existed its only execution was
       # released.yaml, after a release, against the asset already published: the one moment a wrong assertion (one that
       # approves a bad asset, or blocks a good one) cannot be undone quietly. The self-test runs the real command line

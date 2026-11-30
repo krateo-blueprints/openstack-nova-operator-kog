@@ -94,6 +94,8 @@ without failing. Keep the commands here in the same form CI invokes them.
     bash hack/probe-observed-generation.sh --self-test
     python3 hack/drift-empty-arm.py --self-test
     python3 hack/create-unresolved-answerable-arm.py --self-test
+    python3 hack/check-arm-crash-safety.py --self-test
+    python3 hack/check-arm-crash-safety.py    # COMPLIANT / VIOLATION / CANNOT-DETERMINE per arm; the last two fail
     python3 hack/check-doc-rendering.py    # needs network + gh auth, not a cluster
                                            # exit 2 is VOID, never a pass
     python3 hack/check-regex-portability.py

@@ -1659,6 +1659,23 @@ def _self_test():
 
     t("analyse with the wrong arity is a usage error 64, never VOID's 2", 64, main(["x", "analyse"]))
     t("an unknown subcommand is 64", 64, main(["x", "bogus"]))
+    # THE REAL ENTRY POINT with the workflow's own subcommand: a crash inside `analyse` must exit 2 (VOID),
+    # never 1 (FINDING), 3 (REFUSED) or 4 (TEARDOWN UNPROVEN).
+    import contextlib
+    import io
+    _real_analyse = globals()["analyse_run"]
+
+    def _boom(*a, **k):
+        raise NameError("name 'an' is not defined")
+    try:
+        globals()["analyse_run"] = _boom
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as _e:
+            crash_rc = main(["x", "analyse", "/nonexistent-run-dir"])
+            crash_msg = _e.getvalue()
+    finally:
+        globals()["analyse_run"] = _real_analyse
+    t("main(analyse): an UNEXPECTED EXCEPTION exits 2 (VOID), never a verdict code", EXIT_VOID, crash_rc)
+    t("main(analyse): the crash says nothing was measured", True, "INSTRUMENT CRASHED" in crash_msg and "NOTHING was measured" in crash_msg)
 
     # ---- the instruments, against a stub Nova -------------------------------
     stub = StubNova(byid_404_first=0)
@@ -1829,6 +1846,22 @@ def _arg(argv, flag, default=None, required=False):
 
 
 def main(argv):
+    """Top level: a crash is a VOID (EXIT_VOID), never one of the verdict codes. The workflow maps exit 1 to a
+    verdict and Python exits 1 on any uncaught exception, so without this a NameError reads as a finding
+    (measured on hack/drift-empty-arm.py, runs 46433480539 and 46433709946)."""
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except BaseException as e:   # incl. KeyboardInterrupt: nothing was measured either way
+        import traceback
+        traceback.print_exc()
+        print("VOID: the INSTRUMENT CRASHED (%s: %s). NOTHING was measured. This is not a finding and not a pass." % (type(e).__name__, e),
+              file=sys.stderr)
+        return EXIT_VOID
+
+
+def _main(argv):
     if len(argv) < 2:
         sys.stderr.write(__doc__.split("SUBCOMMANDS")[0] + "\nusage: see SUBCOMMANDS\n")
         return EXIT_USAGE

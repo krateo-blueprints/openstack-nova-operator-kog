@@ -558,6 +558,28 @@ def self_test():
       any("types.go" in a and "ref=0.98.0" in a
           for a in fetch_cmd(path=TYPES_PATHS[0], tag="0.98.0")))
 
+    # THE REAL ENTRY POINT, through the argument list the workflow passes (versions). `self_test` is replaced
+    # by one that raises, because main() runs it before any network read: a crash there must exit 3 (VOID),
+    # never 1 (UNSAFE), and a plain usage error must keep its own code.
+    import contextlib
+    import io
+
+    def _boom():
+        raise NameError("name 'x' is not defined")
+    _real_self_test = globals()["self_test"]
+    try:
+        globals()["self_test"] = _boom
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as _e:
+            crash_rc = main(["measure-apikey-grant.py", "0.85.1"])
+            crash_msg = _e.getvalue()
+    finally:
+        globals()["self_test"] = _real_self_test
+    t("main(): an UNEXPECTED EXCEPTION exits 3 (VOID), never 1 (UNSAFE)", 3, crash_rc)
+    t("main(): the crash says nothing was measured", True, "INSTRUMENT CRASHED" in crash_msg and "NOTHING was measured" in crash_msg)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        usage_rc = main(["measure-apikey-grant.py", "not.a.version"])
+    t("main(): a non-version argument is a usage error (2), not VOID", 2, usage_rc)
+
     width = max(len(c[0]) for c in checks)
     failed = 0
     for name, want, got, good in checks:
@@ -575,6 +597,22 @@ def self_test():
 
 
 def main(argv):
+    """Top level: a crash is a VOID (3), never one of the verdict codes. The workflow maps exit 1 to a
+    verdict and Python exits 1 on any uncaught exception, so without this a NameError reads as a finding
+    (measured on hack/drift-empty-arm.py, runs 46433480539 and 46433709946)."""
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except BaseException as e:   # incl. KeyboardInterrupt: nothing was measured either way
+        import traceback
+        traceback.print_exc()
+        print("VOID: the INSTRUMENT CRASHED (%s: %s). NOTHING was measured. This is not a finding and not a pass." % (type(e).__name__, e),
+              file=sys.stderr)
+        return 3
+
+
+def _main(argv):
     if len(argv) == 1 or argv[1] in ("-h", "--help"):
         print(__doc__)
         print("usage: measure-apikey-grant.py --self-test")
