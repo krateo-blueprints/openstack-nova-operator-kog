@@ -41,7 +41,7 @@ on:
         required: false
         default: "1.3.0"
       window:
-        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0). To observe the oasgen 1.4.0 CreateOutcomeUnresolved escalation use >= 1300 (bound 900s + a 180s resync pass + slack); a shorter window reports it as VOID, never as 'did not fire'."
+        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0). To observe the oasgen 1.4.0 CreateOutcomeUnresolved escalation it must be >= bound + one resync (180s) + slack (30s), where bound is the unresolved_after you set (60s -> >= 270, so the default 300 works) or 900s if unset (-> >= 1110; use 1300). A shorter window reports the escalation as VOID, never as 'did not fire'."
         required: false
         default: "300"
 
