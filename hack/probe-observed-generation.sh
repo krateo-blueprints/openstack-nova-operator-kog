@@ -534,11 +534,23 @@ wiring_verdict() {
   elif [ "$2" -gt 0 ]; then printf 'FINDING:%s' "$2"
   else printf 'VOID:wiring-not-proved'; fi
 }
+# wiring_job_rc <PROBE_CANARY_WIRING_TARGET> <probe exit> -> the JOB's exit code.
+# A wiring proof that meets its expectation (exit 5) is a PASS, so the job is green and a
+# deliberate dispatch does not redden main's status. Every other wiring outcome stays red:
+# 3 not proved, 4 a higher-precedence finding masked it, and 0 is impossible by design, so
+# it is mapped to 99 rather than passed through. Outside wiring mode nothing changes, so a
+# real exit 5 (a credential finding) still fails the job.
+wiring_job_rc() {
+  if [ -z "$1" ]; then printf '%s' "$2"
+  elif [ "$2" -eq 5 ]; then printf 0
+  elif [ "$2" -eq 0 ]; then printf 99
+  else printf '%s' "$2"; fi
+}
 wiring_banner() {
   printf '  ################################################################################\n'
   printf '  ## CANARY WIRING PROOF -- NOT A CLEAN CANARY. This run scans for a test target. ##\n'
   printf '  ## Do NOT cite it as evidence that no credential leaked: it can never say so.   ##\n'
-  printf '  ## EXPECTED RESULT: exit 5 (a red run). Exit 5 here is a PASS of the wiring.    ##\n'
+  printf '  ## EXPECTED RESULT: probe exit 5; the JOB is then green = wiring proved.        ##\n'
   printf '  ## Exit 3 (VOID) here means the wiring was NOT proved. Exit 0 is impossible.     ##\n'
   printf '  ################################################################################\n'
 }
@@ -803,9 +815,18 @@ og-probe-a is first on this line
   t "wiring verdict: NO hit is VOID, never CLEAN (a target that never appears cannot weaken it)" VOID:wiring-not-proved "$(wiring_verdict 9 0)"
   t "wiring verdict: an empty capture is VOID" VOID:capture-empty "$(wiring_verdict 0 0)"
   t "wiring verdict: no input yields CLEAN" 0 "$(for a in '0 0' '9 0' '9 1' '0 3'; do wiring_verdict "${a% *}" "${a#* }"; done | grep -c '^CLEAN')"
+  t "job rc: wiring + 5 -> 0 (green, the expected outcome)" 0 "$(wiring_job_rc Starting. 5)"
+  t "job rc: wiring + 3 -> 3 (not proved stays red)" 3 "$(wiring_job_rc Starting. 3)"
+  t "job rc: wiring + 4 -> 4 (a masking finding stays red)" 4 "$(wiring_job_rc Starting. 4)"
+  t "job rc: wiring + 1 -> 1" 1 "$(wiring_job_rc Starting. 1)"
+  t "job rc: wiring + 0 -> 99 (impossible outcome fails loudly, never green)" 99 "$(wiring_job_rc Starting. 0)"
+  t "job rc: NOT wiring + 5 -> 5 (a real credential finding must stay red)" 5 "$(wiring_job_rc '' 5)"
+  t "job rc: NOT wiring + 0/1/3/4 unchanged" "0 1 3 4" "$(for r in 0 1 3 4; do printf '%s ' "$(wiring_job_rc '' $r)"; done | sed 's/ $//')"
+  # shellcheck disable=SC2016  # the pattern is a literal workflow line, deliberately unexpanded
+  t "job rc: the workflow's last step exits through --job-rc" 1 "$(grep -c -e '--job-rc "\$PROBE_CANARY_WIRING_TARGET" "\$rc"' "$(dirname "${BASH_SOURCE[0]}")/../.github/workflows/observed-generation-arm.yaml")"
   t "wiring banner: says it is a wiring proof" 1 "$(wiring_banner | grep -c 'CANARY WIRING PROOF')"
   t "wiring banner: says it is NOT a clean canary" 1 "$(wiring_banner | grep -c 'NOT A CLEAN CANARY')"
-  t "wiring banner: states exit 5 is expected" 1 "$(wiring_banner | grep -c 'EXPECTED RESULT: exit 5')"
+  t "wiring banner: states exit 5 is expected" 1 "$(wiring_banner | grep -c 'EXPECTED RESULT: probe exit 5')"
   t "wiring banner: states exit 0 is impossible" 1 "$(wiring_banner | grep -c 'Exit 0 is impossible')"
   # Source-shape arms: the marker is called at start, at the canary and at the end, each under [ -n "$WIRE" ].
   t "wiring: banner is called at exactly the 3 sites" 3 "$(grep -c '^ *wiring_banner$' "${BASH_SOURCE[0]}")"
@@ -968,6 +989,8 @@ og-probe-a is first on this line
   ok "classifier separates ABSENT / ZERO / STAMPED / UNREADABLE, the control gates, the verdict can fail"
 }
 
+# --job-rc <wiring target> <probe exit>: the workflow's exit mapping, kept here so the self-test reaches it.
+[ "${1:-}" = "--job-rc" ] && { wiring_job_rc "${2:-}" "${3:?usage: --job-rc <wiring target> <probe exit>}"; exit 0; }
 [ "${1:-}" = "--self-test" ] && { say "observedGeneration classifier self-test (no cluster)"; self_test; exit 0; }
 
 KUBECONFIG_PATH="${1:?usage: probe-observed-generation.sh <kubeconfig> <context> [namespace] | --self-test}"
