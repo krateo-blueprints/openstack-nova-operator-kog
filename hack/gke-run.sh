@@ -72,7 +72,7 @@ K() { if [ "$DRY" = yes ]; then echo "[dry] kubectl $*"; return 0; fi
 H() { if [ "$DRY" = yes ]; then echo "[dry] helm $*"; return 0; fi
       helm --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CTX" "$@"; }
 
-# All six RestDefinitions Ready=True. A bounded wait whose TIMEOUT is the
+# All seven RestDefinitions Ready=True (six until volume_attachment was enabled by default, 2026-11-30). A bounded wait whose TIMEOUT is the
 # finding; "not ready yet" is not a measurement of anything.
 run_probe() {
   local label="$1"; shift
@@ -104,7 +104,7 @@ wait_for_ready() {
     n=$(K -n "$NS" get restdefinitions.ogen.krateo.io \
       -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="Ready")]}{.status}{"\n"}{end}{end}' 2>/dev/null \
       | grep -c '^True$') || n=0
-    [ "${n:-0}" -eq 6 ] && return 0
+    [ "${n:-0}" -eq 7 ] && return 0
     sleep 10
   done
   return 1
@@ -363,9 +363,9 @@ ok "chart installed against an unroutable endpoint"
 
 if [ "$DRY" = yes ]; then say "[dry] skipping the Ready wait"
 elif ! wait_for_ready; then
-  void "the six RestDefinitions never all reached Ready, so nothing below describes a working install."
+  void "the seven RestDefinitions never all reached Ready, so nothing below describes a working install."
 fi
-ok "all 6 RestDefinitions Ready"
+ok "all 7 RestDefinitions Ready"
 
 bold "MEASURE -- log-based probe FIRST, per hack/probe-590-restart.sh's own note"
 # probe-apikey-rbac and probe-590 both churn the controllers (oasgen #507 and

@@ -208,7 +208,7 @@ jobs:
       # ran nowhere. Wired up now, with the one thing a reader needs to know
       # stated rather than buried:
       #
-      #   THIS CHART RENDERS 6 ConfigMaps AND 6 RestDefinitions.
+      #   THIS CHART RENDERS 7 ConfigMaps AND 7 RestDefinitions (6 and 6 before 2026-11-30).
       #   kubeconform has a schema for ConfigMap. It has NONE for
       #   RestDefinition, which is a CRD kind owned by oasgen-provider.
       #
