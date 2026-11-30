@@ -638,6 +638,11 @@ starting_debug() {
 # a typo'd key is silent), so the request proves nothing; Starting.'s `debug` is read.
 PLACEHOLDER=placeholder
 PLACEHOLDER_B64=$(printf '%s' "$PLACEHOLDER" | base64 | tr -d '\n')
+# ONE trailing LF is accepted as the placeholder: `echo placeholder | kubectl create secret ... --from-file`
+# or a hand-written `echo` stores "placeholder\n", the commonest artefact of making this Secret by hand, and
+# refusing it is a false VOID that teaches people to route around the gate. NOTHING else is widened: CRLF,
+# a second LF, leading/trailing space and any near-miss stay refused (self-test "token gate ..." arms).
+PLACEHOLDER_NL_B64=$(printf '%s\n' "$PLACEHOLDER" | base64 | tr -d '\n')
 # debug_gate <requested:true|empty> <starting debug values> <secret .data.token base64 | ABSENT | UNREADABLE>
 #   -> PROCEED:<note> | VOID:<reason>
 debug_gate() {
@@ -659,7 +664,7 @@ debug_gate() {
   case "$sec" in
     UNREADABLE) printf 'VOID:debug is ON (read back) and the token Secret could not be read, so it cannot be shown to be the placeholder'; return ;;
     ABSENT) printf 'PROCEED:debug ON (read back); no token Secret exists, this arm creates it as the placeholder' ;;
-    "$PLACEHOLDER_B64") printf 'PROCEED:debug ON (read back); the token Secret is exactly the placeholder' ;;
+    "$PLACEHOLDER_B64"|"$PLACEHOLDER_NL_B64") printf 'PROCEED:debug ON (read back); the token Secret is exactly the placeholder' ;;
     *) printf 'VOID:debug is ON (read back) and the token Secret is NOT the placeholder. Refusing: debug logging against a real credential. Nothing was created.' ;;
   esac
 }
@@ -967,6 +972,40 @@ og-probe-a is first on this line
   t "secret_state: present -> its base64 token" "$PLACEHOLDER_B64" "$(secret_state 0 "{\"data\":{\"token\":\"$PLACEHOLDER_B64\"}}")"
   t "secret_state: present but no token key -> UNREADABLE, never ABSENT" UNREADABLE "$(secret_state 0 '{"data":{"other":"eA=="}}')"
   t "secret_state: non-JSON -> UNREADABLE" UNREADABLE "$(secret_state 0 'garbage')"
+  # TOKEN GATE, byte-exact semantics, driven through the REAL chain (secret_state on Secret JSON -> debug_gate).
+  # Fixtures are placeholder-shaped literals only. kubectl returns .data.token as base64 of the stored bytes
+  # and jq -r adds only a LF that $(...) strips, so the gate sees the stored bytes exactly: nothing upstream
+  # of the comparison trims or adds whitespace.
+  tg() { local b; b=$(printf '%s' "$1" | base64 | tr -d '\n'); "${2:-debug_gate}" true true "$(secret_state 0 "{\"data\":{\"token\":\"$b\"}}")" | cut -d: -f1; }
+  t "token gate: 'placeholder' -> PROCEED" PROCEED "$(tg placeholder)"
+  t "token gate: 'placeholder\\n' (echo) -> PROCEED, a false VOID teaches people to route around the gate" PROCEED "$(tg $'placeholder\n')"
+  t "token gate: 'placeholder\\r\\n' (CRLF) -> VOID" VOID "$(tg $'placeholder\r\n')"
+  t "token gate: 'placeholder\\n\\n' (two LF) -> VOID, only ONE LF is tolerated" VOID "$(tg $'placeholder\n\n')"
+  t "token gate: 'placeholder ' (trailing space) -> VOID" VOID "$(tg 'placeholder ')"
+  t "token gate: ' placeholder' (leading space) -> VOID" VOID "$(tg ' placeholder')"
+  t "token gate: '\\nplaceholder' (leading LF) -> VOID" VOID "$(tg $'\nplaceholder')"
+  t "token gate: 'place holder' (internal space) -> VOID" VOID "$(tg 'place holder')"
+  t "token gate: 'placeholderX' (near-miss) -> VOID" VOID "$(tg placeholderX)"
+  t "token gate: '' (empty) -> VOID" VOID "$(tg '')"
+  t "token gate: absent Secret -> PROCEED" PROCEED "$(debug_gate true true "$(secret_state 0 '')" | cut -d: -f1)"
+  # MUTATION PROOF ("token gate mutation"): replace the accepting comparison with a catch-all in a throwaway
+  # copy of debug_gate. The mutant must ACCEPT every must-refuse fixture while the real function refuses
+  # them, so the gate is known to be able to refuse. The arm first proves the mutation APPLIED (the text
+  # changed) and that the mutant accepts a control that the real gate also accepts, so a no-op sed cannot pass.
+  local MUT_SRC MUT_ORIG
+  MUT_ORIG=$(declare -f debug_gate)
+  # shellcheck disable=SC2016  # a pattern matched against debug_gate's own SOURCE TEXT as declare -f prints it; expanding $PLACEHOLDER_* would make it match nothing and the mutation would not apply
+  MUT_SRC=${MUT_ORIG//'"$PLACEHOLDER_B64" | "$PLACEHOLDER_NL_B64")'/'*)'}  # declare -f re-spaces the | alternation
+  t "token gate mutation: the mutation APPLIED (function text changed)" differ "$([ "$MUT_SRC" != "$MUT_ORIG" ] && echo differ || echo same)"
+  t "token gate mutation: the mutant has no PLACEHOLDER comparison left" 0 "$(printf '%s\n' "$MUT_SRC" | grep -c 'PLACEHOLDER_B64')"
+  eval "${MUT_SRC/debug_gate/debug_gate_mut}"
+  t "token gate mutation: mutant accepts the control 'placeholder'" PROCEED "$(tg placeholder debug_gate_mut)"
+  local mf
+  for mf in placeholderX 'placeholder ' ' placeholder' $'placeholder\r\n' $'placeholder\n\n' ''; do
+    t "token gate mutation: mutant ACCEPTS '$(printf '%s' "$mf" | od -An -c | tr -s ' ' | tr -d '\n')' (real gate refuses it above)" PROCEED "$(tg "$mf" debug_gate_mut)"
+    t "token gate mutation: real gate REFUSES the same '$(printf '%s' "$mf" | od -An -c | tr -s ' ' | tr -d '\n')'" VOID "$(tg "$mf")"
+  done
+  unset -f debug_gate_mut
   t "canary: a log containing the placeholder -> FINDING" FINDING:1 "$(canary_verdict 5 "$(canary_hits $'a\nAuthorization: placeholder\nb')")"
   t "canary: a log without it -> CLEAN" CLEAN "$(canary_verdict 3 "$(canary_hits $'a\nb\nc')")"
   t "canary: an EMPTY capture is VOID, never CLEAN" VOID:capture-empty "$(canary_verdict "$(crlog_total '')" "$(canary_hits '')")"
