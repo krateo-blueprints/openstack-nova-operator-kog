@@ -92,3 +92,17 @@ spec:
   aggregate:
     name: ssd-hosts
     availability_zone: nova
+---
+apiVersion: nova.openstack.krateo.io/v2-1
+kind: ComputeVolumeAttachment
+metadata:
+  name: data-volume-on-web
+  namespace: krateo-system
+spec:
+  # configurationRef -> a ComputeVolumeAttachmentConfiguration (same token Secret).
+  configurationRef: { name: nova-config-volume-attachment, namespace: krateo-system }
+  # Both path parameters come from spec: {server_id} from here, {volume_id} from
+  # spec.volumeAttachment.volumeId below. Replace both with real ids.
+  server_id: 00000000-0000-0000-0000-000000000000
+  volumeAttachment:
+    volumeId: 11111111-1111-1111-1111-111111111111

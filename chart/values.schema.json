@@ -118,12 +118,12 @@
         },
         "volume_attachment": {
           "type": "object",
-          "description": "Nova volume attachments: attaching an existing Cinder volume to an existing server. Generated CRD Kind 'ComputeVolumeAttachment'. Disabled by default.",
+          "description": "Nova volume attachments: attaching an existing Cinder volume to an existing server. Generated CRD Kind 'ComputeVolumeAttachment'. Enabled by default since 2026-11-30.",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Emit the RestDefinition for Nova volume attachments. Off by default as a decision, not a gap: the request mapping is measured, but the kind has never been exercised against a real Cinder volume. chart/values.yaml carries the reasoning.",
-              "default": false
+              "description": "Emit the RestDefinition for Nova volume attachments. On by default since 2026-11-30 (a decision, with the arm re-run green at oasgen 0.98.0). chart/values.yaml carries the history.",
+              "default": true
             },
             "resourceGroup": {
               "type": "string",
