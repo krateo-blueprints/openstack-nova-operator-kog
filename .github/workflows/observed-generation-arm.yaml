@@ -53,6 +53,10 @@ on:
         type: boolean
         required: false
         default: false
+      canary_wiring_target:
+        description: "TEST-ONLY. Proves the credential canary's exit-5 wiring end to end. Empty (default) = the real canary, unchanged. Set to a string that is guaranteed to appear in the provider log (e.g. `Starting.`; requires debug on): the probe then scans for that string OR the token, never for less. EXPECTED RESULT IS A RED RUN (exit 5); exit 3 means the wiring was not proved; exit 0 is impossible. A run with this set is NEVER evidence that no credential leaked."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -77,6 +81,8 @@ jobs:
       # Likewise READ BACK from Starting.'s `debug` key; helm accepting it proves nothing
       # (rdc.env is free-form and a typo'd key is silent).
       PROBE_REQUESTED_DEBUG: ${{ inputs.debug && 'true' || '' }}
+      # TEST-ONLY wiring proof; empty is the real canary. See the input's description.
+      PROBE_CANARY_WIRING_TARGET: ${{ inputs.canary_wiring_target }}
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
@@ -157,9 +163,11 @@ jobs:
           case "$rc" in
             0) echo "::notice::ABSENT everywhere at oasgen $OASGEN_VERSION, control holding: the gate held and nothing wrote a literal 0" ;;
             1) echo "::error::FINDING -- observedGeneration is PRESENT on a CR that never converged. LITERAL-ZERO and STAMPED are different defects; read the table." ;;
-            3) echo "::error::VOID -- a control or precondition failed, so nothing was measured. That is not a pass." ;;
+            3) if [ -n "$PROBE_CANARY_WIRING_TARGET" ]; then echo "::error::CANARY WIRING NOT PROVED (VOID) -- the target was not found, debug was off, or a precondition failed. That is not a pass and never a clean canary."
+               else echo "::error::VOID -- a control or precondition failed, so nothing was measured. That is not a pass."; fi ;;
             4) echo "::error::FINDING -- oasgen 1.4.0 CreateOutcomeUnresolved escalation: a duplicate, an unmarked CR escalating, a log/event mismatch, or not fired past the bound. observedGeneration itself was NOT a finding (that is exit 1). Read the escalation table." ;;
-            5) echo "::error::CREDENTIAL FINDING -- debug was ON and the token literal appeared in a provider log line. Debug logging prints credential material at this version. Do not enable it against a real token." ;;
+            5) if [ -n "$PROBE_CANARY_WIRING_TARGET" ]; then echo "::notice::CANARY WIRING PROOF: exit 5 is the EXPECTED outcome of this test-only run -- detection, the FINDING line and the exit-5 mapping held. This red run is a PASS of the wiring and is NOT a credential finding; it is also NOT evidence of a clean canary."
+               else echo "::error::CREDENTIAL FINDING -- debug was ON and the token literal appeared in a provider log line. Debug logging prints credential material at this version. Do not enable it against a real token."; fi ;;
             124) echo "::error::VOID -- the probe hit its time budget, so nothing was concluded. This is NOT 'the reason did not fire'."; rc=3 ;;
             *) echo "::error::unexpected exit $rc" ;;
           esac
