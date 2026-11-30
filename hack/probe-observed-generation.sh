@@ -426,7 +426,7 @@ events_summary() {
   printf '%s' "$out"
 }
 
-# THE TWO BRANCHES THAT BOTH SET Ready reason CreateOutcomeUnknown (rest-dynamic-
+# THE TWO BRANCHES THAT BOTH SET Ready reason CreateOutcomeUnknown (emitted by krateo-platformops/unstructured-runtime, v1.38.1 under RDC 1.5.1 -- NOT oasgen-provider, whose tree holds "and never will" only in a comment and a fixture; the wording can change on a runtime pin bump alone, which is why case 3 is VOID; the wrap is SILENT, so the message is the only signal of the branch;
 # controller, told to us by upstream and MEASURED here in run 46418196183):
 #   worker.go:126 errCreateUnanswerable -- message contains "and never will". The :920
 #     unanswerable early return, which returns at :943 BEFORE the escalation at :947 is
@@ -1337,7 +1337,7 @@ else
 fi
 printf '  per-CR judgements: PASS=%s FINDING=%s VOID=%s UNREACHABLE=%s\n' "$esc_p" "$esc_f" "$esc_v" "$esc_u"
 if [ "$esc_u" -gt 0 ]; then
-  printf '  UNREACHABLE: %s CR(s) are marked and past the bound but Ready says "and never will" (rest-dynamic-controller worker.go:126 errCreateUnanswerable). That branch returns at :943, BEFORE the escalation at :947 is reachable, so it cannot fire by design. This document set declares no findby verb, so existence is permanently unanswerable: EXPECTED behaviour, NOT a finding, NOT a pass.\n' "$esc_u"
+  printf '  UNREACHABLE: %s CR(s) are marked and past the bound but Ready says "and never will" (unstructured-runtime worker.go:126 errCreateUnanswerable). That branch returns at :943, BEFORE the escalation at :947 is reachable, so it cannot fire by design. This document set declares no findby verb, so existence is permanently unanswerable: EXPECTED behaviour, NOT a finding, NOT a pass.\n' "$esc_u"
 fi
 if [ "$esc_f" -gt 0 ]; then esc_class="CASE 2 FINDING (worker.go:113 checked-again-on-every-resync, escalation reachable and did not fire)"
 elif [ "$esc_v" -gt 0 ]; then esc_class="CASE 3 VOID (not measured, or condition message unrecognised)"
