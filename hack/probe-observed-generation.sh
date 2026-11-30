@@ -41,9 +41,35 @@
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
 #         An unreadable log, a short window or a timeout is VOID (3), never 'did not fire'.
 #
+# THE ESCALATION BOUND, AND WHY A DELIVERY GATE EXISTS. oasgen-provider 1.4.0's
+# CreateOutcomeUnresolved bound is set by REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER,
+# which is DOCUMENTED NOWHERE UPSTREAM as of 1.4.0 (docs/configuration.md lists 16
+# other REST_CONTROLLER_* variables and not this one; its only docs hit is the
+# release log). The four facts below were DERIVED FROM SOURCE AND MEASUREMENT, not
+# read from docs: RE-CHECK THEM against upstream docs once those exist; do not trust
+# this note indefinitely.
+#   1. `0` means TAKE THE DEFAULT (15 minutes), not "disabled". It is resolved in
+#      the controller, so a Starting line printing 0s is correct and is no finding.
+#   2. The knob is reachable only through `rdc.env`, a free-form map the chart
+#      cannot validate.
+#   3. A TYPO'D KEY and an UNPARSEABLE VALUE both yield a silent 15m: env.Duration
+#      returns its default on a parse error, and a misspelled key renders into the
+#      ConfigMap exactly like a correct one (measured upstream, with controls). So
+#      neither failure is visible in the chart, in the rendered ConfigMap, or in
+#      helm's output.
+#   4. Starting.'s createOutcomeUnresolvedAfter, compared with the REQUESTED value,
+#      is the ONLY discriminator that exists. Hence bound_gate(): if the controllers
+#      do not read back what was asked, the run is VOID and aborts before any
+#      object is created. Without it, a 300s window against a silently restored
+#      900s bound yields a clean negative indistinguishable from a working
+#      instrument. DO NOT SKIP OR SOFTEN THIS GATE to save a step; a mismatch is
+#      never a warning.
+#
 # Usage: probe-observed-generation.sh <kubeconfig> <context> [namespace]
 #        probe-observed-generation.sh --self-test      (offline, no cluster)
-# Env:   PROBE_WINDOW seconds between the two readings (default 300; must exceed
+# Env:   PROBE_REQUESTED_BOUND  the createOutcomeUnresolvedAfter the install was asked to set
+#        (empty = left unset). The run is VOID unless Starting. reads it back.
+#        PROBE_WINDOW seconds between the two readings (default 300; must exceed
 #        the controller's resync, 180s at 0.52.0)
 export LC_ALL=C
 set -uo pipefail
@@ -338,6 +364,33 @@ esc_judge() {
   printf 'VOID:capture-not-readable'
 }
 
+# bound_gate <requested> <starting-values, one per line> -> PROCEED:<note> | VOID:<reason>
+# THE PRECONDITION OF THE WHOLE ESCALATION READING. See the header: the knob is
+# undocumented upstream, and a typo'd key or an unparseable value is invisible
+# everywhere except the Starting line. Compared in SECONDS, so 60s == 1m0s.
+# `requested` empty means "left unset", for which the only honest reading is 0s.
+bound_gate() {
+  local req="$1" vals="$2" v s first="" rs
+  vals=$(printf '%s\n' "$vals" | sed '/^$/d')
+  [ -n "$vals" ] || { printf 'VOID:no Starting line carried createOutcomeUnresolvedAfter, so the bound that is in force is UNKNOWN (oasgen < 1.4.0, or the controllers had not logged yet)'; return; }
+  while IFS= read -r v; do
+    s=$(dur_seconds "$v")
+    [ "$s" != "?" ] || { printf 'VOID:Starting printed createOutcomeUnresolvedAfter=%s, which is not a plain h/m/s duration; the bound in force cannot be compared' "$v"; return; }
+    if [ -z "$first" ]; then first="$s"
+    elif [ "$s" != "$first" ]; then printf 'VOID:controllers disagree on createOutcomeUnresolvedAfter (%ss vs %ss), so no single bound is in force' "$first" "$s"; return; fi
+  done <<<"$vals"
+  v=$(printf '%s\n' "$vals" | sed -n '1p')
+  if [ -z "$req" ]; then
+    if [ "$first" = 0 ]; then printf 'PROCEED:requested nothing; Starting reads %s -> 0s means TAKE THE DEFAULT (%ss). That is correct and is NOT a finding' "$v" "$ESC_DEFAULT_BOUND"
+    else printf 'VOID:requested NO bound but Starting reads %s; something else set it, so the bound is not the one this run was asked to test' "$v"; fi
+    return
+  fi
+  rs=$(dur_seconds "$req")
+  [ "$rs" != "?" ] || { printf 'VOID:the requested bound %s is not a plain h/m/s duration, so it cannot be compared with what Starting read' "$req"; return; }
+  if [ "$rs" = "$first" ]; then printf 'PROCEED:requested %s, Starting reads %s (equal in seconds: %s)' "$req" "$v" "$rs"
+  else printf 'VOID:BOUND NOT DELIVERED. Requested %s but Starting reads %s. A typo in the env key or an unparseable value silently yields the 15m default; any escalation reading at this window would be a clean negative that means NOTHING' "$req" "$v"; fi
+}
+
 # verdict <token>... -> "<rc> <labels>". Findings are separate: a stray 0 is not
 # a stamped generation is not an odd value.
 verdict() {
@@ -556,6 +609,21 @@ self_test() {
   t "judge: marked, nothing, capture unreadable -> VOID even past the bound" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past)"
   t "judge: marker unreadable -> VOID" VOID:marker-unreadable "$(esc_judge '?' 0 0 0 1 1 past)"
 
+  # THE DELIVERY GATE. requested vs what Starting.'s createOutcomeUnresolvedAfter reads.
+  t "gate: requested 60s, Starting reads 60s -> PROCEED" PROCEED "$(bound_gate 60s 60s | cut -d: -f1)"
+  t "gate: requested 60s, Starting reads 1m0s (Go formatting) -> PROCEED" PROCEED "$(bound_gate 60s 1m0s | cut -d: -f1)"
+  t "gate: requested 60s, Starting reads 15m0s -> VOID (the typo / parse-error path)" VOID "$(bound_gate 60s 15m0s | cut -d: -f1)"
+  t "gate: that VOID says the bound was NOT DELIVERED" 1 "$(bound_gate 60s 15m0s | grep -c 'BOUND NOT DELIVERED' || true)"
+  t "gate: requested empty, Starting reads 0s -> PROCEED, 0s = take the default, not a finding" PROCEED "$(bound_gate '' 0s | cut -d: -f1)"
+  t "gate: ... and the note records that 0s means TAKE THE DEFAULT" 1 "$(bound_gate '' 0s | grep -c 'TAKE THE DEFAULT' || true)"
+  t "gate: requested empty, Starting reads 5m -> VOID (something else set it)" VOID "$(bound_gate '' 5m | cut -d: -f1)"
+  t "gate: no Starting value at all -> VOID, never PROCEED" VOID "$(bound_gate 60s '' | cut -d: -f1)"
+  t "gate: no Starting value and nothing requested -> VOID too" VOID "$(bound_gate '' '' | cut -d: -f1)"
+  t "gate: controllers disagree -> VOID" VOID "$(bound_gate 60s $'60s\n15m0s' | cut -d: -f1)"
+  t "gate: all controllers agree -> PROCEED" PROCEED "$(bound_gate 60s $'60s\n1m0s' | cut -d: -f1)"
+  t "gate: unparseable Starting value -> VOID" VOID "$(bound_gate 60s '1.5s' | cut -d: -f1)"
+  t "gate: unparseable requested value -> VOID" VOID "$(bound_gate sixty 60s | cut -d: -f1)"
+
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
   t "one ZERO fails, labelled LITERAL-ZERO" "1 LITERAL-ZERO(1)" "$(verdict ABSENT ZERO ABSENT)"
@@ -634,6 +702,28 @@ while IFS= read -r k; do
   wait_for "generated CRD for ${k}Configuration" 60 5 _crd_kind "${k}Configuration" || void "CRD for ${k}Configuration never appeared."
 done < <(kinds)
 ok "every Kind and Configuration CRD is served"
+
+# THE DELIVERY GATE, before any object is created and so before the window can be
+# trusted. It READS the bound out of the controllers' Starting lines and compares
+# it with what was asked for; it never echoes what was requested.
+REQ_BOUND="${PROBE_REQUESTED_BOUND:-}"
+collect_starting() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    starting_values "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
+  done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+}
+# shellcheck disable=SC2329  # invoked indirectly, as wait_for's "$@"
+_starting_seen() { [ -n "$(collect_starting)" ]; }
+wait_for "a Starting line carrying createOutcomeUnresolvedAfter" 36 5 _starting_seen || true
+say "delivery gate: does Starting.'s createOutcomeUnresolvedAfter equal the requested bound (${REQ_BOUND:-<unset>})"
+gate=$(bound_gate "$REQ_BOUND" "$(collect_starting)")
+printf '  requested=%s  gate: %s\n' "${REQ_BOUND:-<unset>}" "$gate"
+case "$gate" in
+  PROCEED:*) ok "bound delivered as requested (read from the Starting line, not echoed)" ;;
+  *) void "${gate#VOID:} -- nothing was measured, and this is NOT 'the reason did not fire'." ;;
+esac
 
 say "creating REAL objects (no --dry-run) against the unroutable endpoint"
 K -n "$NS" create secret generic og-probe-token --from-literal=token=placeholder --dry-run=client -o yaml \
@@ -802,9 +892,10 @@ if [ "$esc_f" -gt 0 ]; then esc_rc=4; elif [ "$esc_v" -gt 0 ]; then esc_rc=3; el
 # A window too short for the escalation to be POSSIBLE is declared, printed as VOID,
 # and kept out of the exit code: the status arm's result must stay comparable with
 # earlier runs. It is never read as "did not fire". Findings still count.
-if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK )) ]; then
-  printf '\033[33mESCALATION NOT ASSESSED: PROBE_WINDOW=%s < %s (default bound + one resync + slack). VOID by design for this window; it does not change the exit code and is NOT "did not fire". Dispatch with window >= 1300 to measure it.\033[0m\n' \
-    "$WINDOW" "$(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK ))" >&2
+EB=$BOUND; [ "$EB" != "?" ] || EB=$ESC_DEFAULT_BOUND
+if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( EB + ESC_RESYNC + ESC_SLACK )) ]; then
+  printf '\033[33mESCALATION NOT ASSESSED: PROBE_WINDOW=%s < %s (bound %ss in force + one resync + slack). VOID by design for this window; it does not change the exit code and is NOT "did not fire". Set a short bound (unresolved_after=60s) or dispatch with a longer window to measure it.\033[0m\n' \
+    "$WINDOW" "$(( EB + ESC_RESYNC + ESC_SLACK ))" "$EB" >&2
   esc_rc=0; esc_short=1
 else esc_short=0; fi
 case "$esc_rc" in
