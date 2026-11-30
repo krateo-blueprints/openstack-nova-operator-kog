@@ -272,6 +272,11 @@ jobs:
           rc=0
           kubectl -n "$NS" get events -o json > "$OUT/events.json" 2>/dev/null || rc=$?
           [ "$rc" = 0 ] || rm -f "$OUT/events.json"
+          # ExistenceAnswerable is a condition on the RestDefinition, never on the CR (oasgen-provider
+          # restdefinition/unanswerable_existence.go), so it is read from THESE.
+          rc=0
+          kubectl -n "$NS" get restdefinitions.ogen.krateo.io -o json > "$OUT/restdefinitions.json" 2>/dev/null || rc=$?
+          [ "$rc" = 0 ] || rm -f "$OUT/restdefinitions.json"
           : > "$OUT/ctl.log"
           n=0
           m=0
@@ -292,6 +297,7 @@ jobs:
           args=(--mock-log "$OUT/mock.log" --samples "$OUT/samples.jsonl" --bound "$REQUESTED_BOUND" --window "$WINDOW_S")
           [ -e "$OUT/events.json" ] && args+=(--events "$OUT/events.json")
           [ -e "$OUT/ctl.log" ] && args+=(--ctl-log "$OUT/ctl.log")
+          [ -e "$OUT/restdefinitions.json" ] && args+=(--restdefinitions "$OUT/restdefinitions.json")
           [ -s "$OUT/ctl.deployments" ] && args+=(--ctl-deployments "$(cat "$OUT/ctl.deployments")")
           rc=0
           python3 "$ARM" analyse "${args[@]}" > "$OUT/verdict.txt" || rc=$?
