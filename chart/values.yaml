@@ -33,7 +33,10 @@ restdefinitions:
     resourceGroup: nova.openstack.krateo.io
     resourceKind: ComputeAggregate
   volume_attachment:
-    # SHIPPED DISABLED, AND THAT IS NOW A DECISION RATHER THAN A GAP. The dotted
+    # ENABLED BY DEFAULT since 2026-11-30 (Diego's decision, this session; see the
+    # 2026-11-30 row in docs/configuration.md). The history below explains why it
+    # used to ship `false` and is kept as the record. It was SHIPPED DISABLED, AND
+    # THAT WAS A DECISION RATHER THAN A GAP. The dotted
     # mapping this was gated on is MEASURED -- run 44880829168, oasgen 0.74.0, on
     # a real cluster against a request-logging stand-in:
     #
@@ -90,7 +93,7 @@ restdefinitions:
     # later blueprint item needs it on in a default install, they will bring that
     # to Diego themselves, with both readings.
     #
-    # TO ENABLE: set this true. Nothing is pending -- the mapping reading, the
+    # TO DISABLE: set this false (it is true by default now). Nothing was pending -- the mapping reading, the
     # live attachment and the orphan-safety argument are all done, and
     # hack/probe-volume-attachment-mapping.sh re-runs the mapping half at any
     # provider version you are moving to.
@@ -99,7 +102,7 @@ restdefinitions:
     # cannot orphan its external resource. Both path parameters come from spec,
     # so nothing it needs comes back from the vendor and there is no
     # created-but-unaddressable state for it to reach.
-    enabled: false
+    enabled: true
     resourceGroup: nova.openstack.krateo.io
     resourceKind: ComputeVolumeAttachment
   quota:

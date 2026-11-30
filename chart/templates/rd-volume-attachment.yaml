@@ -26,26 +26,16 @@ spec:
     # back over the wire. There is no create response it depends on, therefore
     # no state in which it is created-but-unreachable.
     kind: {{ .Values.restdefinitions.volume_attachment.resourceKind }}
-    # BARE, NOT DOTTED, AND FOR THE SAME REASON AS rd-quota.yaml. Every other
-    # kind here has an enveloped payload and a vendor-assigned id, so its
-    # identifier is dotted (`flavor.id`, `server.id`). This identifier is the
-    # volume id the author wrote in spec, so a dotted
-    # `volumeAttachment.volumeId` would make the identifier depend on the
-    # response again -- exactly what this kind is built to avoid. Observe
-    # substitutes it into the `get` path instead of matching it against a
-    # payload, which is the mechanism rd-quota.yaml documents at length.
-    #
-    # oasgen >= 0.54.0 will warn "status field 'volumeId' not found in response,
-    # defaulting to string". That warning is CORRECT and currently harmless, for
-    # one reason only: this kind declares no `findby`, and an identifier absent
-    # from a response is unmatchable only where something tries to match on it.
-    #
-    # SO IT BECOMES A REAL DEFECT THE MOMENT THIS KIND GAINS A `findby` -- the
-    # findby would compare on an identifier the collection item never carries,
-    # could never match, and on a create path that means the create fires every
-    # reconcile. Same dormant-not-wrong shape rd-quota.yaml records.
+    # DOTTED, DIRECTED BY DIEGO 2026-11-30. This identifier used to be the bare
+    # `volumeId`, which resolves in neither spec nor status: the volume id lives
+    # at spec.volumeAttachment.volumeId, and the shape screen (rule B) was
+    # CORRECT to call a bare name that resolves nowhere a defect. The generated
+    # model here is dotted identifiers plus requestFieldMapping, so the
+    # identifier now names the spec path the CRD actually serves. The earlier
+    # cluster-arm reading (run 46420935599) measured the BARE form and does not
+    # apply to this shape; the arm was re-run with the dotted form.
     identifiers:
-      - volumeId
+      - volumeAttachment.volumeId
     additionalStatusFields:
       - volumeAttachment.id
       - volumeAttachment.serverId
@@ -91,9 +81,10 @@ spec:
       # one mapping is self-referential and CREATES its property, the other READS
       # a property the body schema already declares.
       #
-      # The kind still ships `enabled: false`, and that is now a decision rather
-      # than a gap: the stand-in answered 200 unconditionally, so the mapping is
-      # measured while the kind is not exercised against a real Cinder volume.
+      # The kind shipped `enabled: false` until 2026-11-30 and is now enabled by
+      # default. At the time of that decision the stand-in answered 200
+      # unconditionally, so the mapping was
+      # measured while the kind was not yet exercised against a real Cinder volume.
       # chart/values.yaml carries the reasoning. See docs/configuration.md.
       - action: get
         method: GET

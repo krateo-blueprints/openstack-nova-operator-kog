@@ -90,7 +90,9 @@ STALE = 5
 FIELD_SINCE = (0, 54, 0)
 
 # ---------------------------------------------------------------------------
-# THE SEVEN WARNINGS THIS CHART IS EXPECTED TO CARRY.
+# THE WARNINGS THIS CHART IS EXPECTED TO CARRY (seven until 2026-11-30; eight
+# since ComputeVolumeAttachment was enabled by default, which added one: its
+# identifier warning cleared when the identifier became the dotted spec path).
 #
 # WHY AN ALLOWLIST AND NOT A ZERO. Until 2026-11-18 this gate demanded zero
 # warnings and was only ever reached at a pin where the field does not exist,
@@ -152,6 +154,15 @@ EXPECTED = {
             "returns `id` rather than `tenant_id` from quota_set. It is inert "
             "only because nothing in this chart declares a findby; it becomes "
             "a real defect the moment this kind gains one.",
+    },
+    "nova-volume-attachment": {
+        'parameter "volume_id" is omitted':
+            "BY DESIGN, same mechanism as the id entries: the get verb supplies "
+            "{volume_id} from spec.volumeAttachment.volumeId with a "
+            "request-direction fieldMapping, so it is not the author's to set. "
+            "Reads from SPEC, like nova-keypair. Appeared when the kind was "
+            "enabled by default (2026-11-30, first seen on smoke platform "
+            "0.98.0; the floor arm skips this gate).",
     },
     "nova-server": {
         'parameter "id" is omitted':
