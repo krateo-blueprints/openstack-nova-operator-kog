@@ -105,9 +105,85 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 hack/installer-pin-drift.py "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
+  # THE DAILY DRIFT CANARY (hack/drift-empty-arm.py via drift-empty-arm.yaml, canary mode).
+  #
+  # WHY DAILY, AND WHY IT IS NOT TIDIED AWAY FOR TAKING ~25 MINUTES: upstream currently ships
+  # several oasgen-provider releases a day, and the regression class this guards is a new release
+  # changing how a PRESENT-BUT-EMPTY vendor answer ({} / []) is compared against a populated CR.
+  # That costs REAL WRITES against a REAL tenant (every resync, until the DriftNotConverging
+  # latch), and nothing else in this repo can see it: every other arm points at the unroutable
+  # nova.invalid. A weekly run would measure whichever release happened to be newest and miss
+  # the ones that shipped and were superseded in between. It runs at the version `watch`
+  # resolved, NOT a pin: a pinned arm re-measures a version nobody is about to adopt.
+  #
+  # ITS OWN JOB, not a step of `watch`, for the same reason `installer-pin` is separate: one
+  # job's failure must not hide another's result.
+  #
+  # ONLY A FINDING FILES AN ISSUE AND ONLY A FINDING TURNS THE RUN RED. A VOID (a crashed or
+  # unavailable instrument, a job that timed out, a window that was too short) is a ::warning::
+  # naming the reason and nothing more: an issue about our own instrument trains everyone to
+  # close issues unread. Non-blocking: a scheduled run gates no PR and no main status, and
+  # the called job carries `continue-on-error: ${{ inputs.canary == true }}` (a `uses:` job cannot
+  # set it here) so a dead instrument does not redden the workflow. UNVERIFIED until the first
+  # scheduled run: that a called job's continue-on-error is honoured by the caller is read from
+  # GitHub's docs, not measured here.
+  #
+  # TIMEOUT, CHECKED RATHER THAN ASSUMED: this job's budget is the called workflow's own
+  # `timeout-minutes: 60` (a reusable-workflow call cannot set one here). The arm needs ~5
+  # minutes of setup + the 1260s window (21 min) + collection, ~30 minutes. `watch`'s 35 is a
+  # different job and does not apply to it. A job killed by that 60 has an empty verdict output,
+  # which the report step reads as VOID (warning), never as a pass.
+  drift-arm:
+    needs: watch
+    if: ${{ always() && needs.watch.outputs.version != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/drift-empty-arm.yaml
+    with:
+      oasgen: ${{ needs.watch.outputs.version }}
+      canary: true
+
+  drift-report:
+    needs: [watch, drift-arm]
+    if: ${{ always() && needs.watch.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: File (or not) the drift finding, de-duplicated by version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESOLVED: ${{ needs.watch.outputs.version }}
+          VERDICT: ${{ needs.drift-arm.outputs.verdict }}
+          ARM_RESULT: ${{ needs.drift-arm.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          case "$VERDICT" in
+            pass) outcome=pass ;;
+            finding) outcome=fail ;;
+            *) outcome=void ;;
+          esac
+          echo "drift-arm result=$ARM_RESULT verdict='${VERDICT:-<empty>}' -> $outcome (oasgen $RESOLVED)"
+          if [ "$outcome" = void ]; then
+            echo "::warning::drift canary VOID at oasgen $RESOLVED (drift-arm job result: $ARM_RESULT, verdict '${VERDICT:-<empty>}'). NOTHING was measured. This is not a pass and not a finding; no issue is filed."
+          fi
+          rc=0
+          python3 hack/upstream-watch-report.py --kind drift "$outcome" "$RESOLVED" "$RUN_URL" || rc=$?
+          [ "$rc" = 0 ] || echo "::warning::the issue report itself failed (rc $rc); the measurement's verdict is carried by the drift-arm job."
+          # Red ONLY for a genuine finding.
+          [ "$outcome" != fail ] || { echo "::error::FINDING -- oasgen $RESOLVED changed drift behaviour on a present-but-empty vendor answer. Read the drift-arm job's verdict table."; exit 1; }
+
   watch:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      # The version the daily drift canary below measures at: the SAME resolved newest release,
+      # never a second resolution (two reads could disagree) and never a pin.
+      version: ${{ steps.resolve.outputs.version }}
     permissions:
       contents: read
       # ISSUES: WRITE, SCOPED TO THIS JOB AND NOTHING ELSE. The reviewer's

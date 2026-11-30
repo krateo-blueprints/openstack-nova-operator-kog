@@ -290,6 +290,12 @@ jobs:
           rc=0
           python3 "$ARM" analyse "${args[@]}" > "$OUT/verdict.txt" || rc=$?
           cat "$OUT/verdict.txt"
+          # An exit 1 is a FINDING only if the analysis RAN TO THE END ("ANALYSIS-COMPLETE exit=1" is
+          # printed after the report). Without it nothing was measured: VOID, never FINDING.
+          if [ "$rc" = 1 ] && ! grep -qx 'ANALYSIS-COMPLETE exit=1' "$OUT/verdict.txt"; then
+            echo "::error::VOID -- the INSTRUMENT FAILED (exit 1 with no ANALYSIS-COMPLETE line, so no report was produced). NOTHING was measured. This is not a finding."
+            rc=2
+          fi
           case "$rc" in
             0) echo "::notice::control PASS, subject MEASURED at oasgen $OASGEN_VERSION. The subject line is a measurement: read it, not just the colour." ;;
             1) echo "::error::FINDING -- a prediction was contradicted (over-broad marking, not fired past the bound, duplicate, or a marked control). Read the table." ;;

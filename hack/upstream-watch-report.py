@@ -47,7 +47,9 @@ LABEL = "upstream-watch"
 PLAIN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 
-def version_title(version):
+def version_title(version, kind="render"):
+    if kind == "drift":
+        return f"upstream oasgen-provider {version} changes drift behaviour on a present-but-empty vendor answer"
     return f"upstream oasgen-provider {version} does not render this chart"
 
 
@@ -330,13 +332,62 @@ def self_test():
     return 0
 
 
+def self_test_main():
+    """Arms that drive main() itself (the decision table above is the easy-to-call part)."""
+    global run
+    real, calls, bad = run, [], 0
+
+    def fake(cmd, timeout=120):
+        calls.append(cmd)
+        return 0, "[]", ""
+    try:
+        run = fake
+        rc = main(["x", "--kind", "drift", "void", "none", "http://r"])
+        ok1 = rc == 0 and not any(c[:3] == ["gh", "issue", "create"] for c in calls)
+        calls.clear()
+        rc2 = main(["x", "--kind", "drift", "fail", "1.2.3", "http://r"])
+        creates = [c for c in calls if c[:3] == ["gh", "issue", "create"]]
+        ok2 = rc2 == 0 and len(creates) == 1 and "drift behaviour" in creates[0][creates[0].index("--title") + 1]
+        voidq = [c for c in calls if VOID_TITLE in " ".join(c)]
+        ok3 = not voidq
+        calls.clear()
+        rc4 = main(["x", "fail", "1.2.3", "http://r"])
+        t4 = [c[c.index("--title") + 1] for c in calls if c[:3] == ["gh", "issue", "create"]]
+        ok4 = rc4 == 0 and t4 == [version_title("1.2.3")]
+        rc5 = main(["x", "--kind", "bogus", "fail", "1.2.3", "http://r"])
+    finally:
+        run = real
+    for name, ok in (("main(): drift VOID files nothing and touches no issue", ok1),
+                     ("main(): drift FINDING opens exactly one issue under the drift title", ok2),
+                     ("main(): drift never consults the standing void issue", ok3),
+                     ("main(): the default kind still files the render title", ok4),
+                     ("main(): an unknown --kind is a usage error", rc5 == 2)):
+        print(("  PASS  " if ok else "  FAIL  ") + name)
+        bad += 0 if ok else 1
+    return bad
+
+
 def main(argv):
     if len(argv) > 1 and argv[1] == "--self-test":
         print("== the decision table (no network)\n")
-        return self_test()
+        r = self_test()
+        print("\n== main(), driven through its real argument list (gh stubbed)\n")
+        return 1 if (r or self_test_main()) else 0
 
     dry = "--dry-run" in argv[1:]
     args = [a for a in argv[1:] if a != "--dry-run"]
+    # `--kind drift` reuses THIS de-duplication (same decide(), same find_issue, same create path)
+    # for the daily drift canary, under its own title. A VOID there files NOTHING and does not touch
+    # the standing void issue (which is about the resolver): an issue about our own instrument
+    # being unavailable trains everyone to close issues unread.
+    kind = "render"
+    if "--kind" in args:
+        i = args.index("--kind")
+        if i + 1 >= len(args) or args[i + 1] not in ("render", "drift"):
+            print("--kind takes render or drift", file=sys.stderr)
+            return 2
+        kind = args[i + 1]
+        del args[i:i + 2]
     if len(args) < 3:
         print(__doc__)
         print("usage: upstream-watch-report.py [--dry-run] <pass|fail|void> <version> <run-url>",
@@ -354,6 +405,10 @@ def main(argv):
     print("== the decision table, before any GitHub call\n", file=sys.stderr)
     if self_test():
         return 1
+    if kind == "drift" and outcome == "void":
+        print("  drift canary VOID: nothing was measured, so NO issue is filed, commented on or closed.",
+              file=sys.stderr)
+        return 0
 
     # BOTH TABLES ARE CONSULTED, because a pass can mean two things at once:
     # this version renders (close its issue) AND the instrument recovered from a
@@ -414,7 +469,7 @@ def main(argv):
 
     # --- the version issue (not consulted for a void) ---
     if outcome != "void":
-        vt = version_title(version)
+        vt = version_title(version, kind)
         vstate, vnum, verr = find_issue(vt)
         if verr:
             print(f"\n  the version-issue search FAILED: {verr}", file=sys.stderr)
@@ -432,6 +487,16 @@ def main(argv):
                   f"{' #%s' % vnum if vnum else ''}", file=sys.stderr)
         else:
             body = (
+                f"`upstream-watch`'s daily DRIFT canary ran **oasgen-provider {version}** against a "
+                f"request-logging stand-in that answers a declared path present-but-EMPTY, and "
+                f"`hack/drift-empty-arm.py` reported a FINDING: a prediction about how many writes "
+                f"per CR the controller issues was contradicted.\n\n"
+                f"- run: {run_url}\n"
+                f"- the run's `drift-arm` job holds the verdict table and the raw record.\n"
+                f"- a statement about **upstream**, not about any pull request here.\n\n"
+                f"Keyed on the version: a later finding on {version} comments here, a clean run "
+                f"closes this, and a finding after that **reopens** it."
+                if kind == "drift" else
                 f"`upstream-watch` installed **oasgen-provider {version}** on a throwaway "
                 f"kind cluster with this chart pointed at an unroutable endpoint, and the "
                 f"chart did not reconcile.\n\n"
@@ -451,17 +516,19 @@ def main(argv):
                 "reopen": (f"Failing again on `{version}` as of {run_url}. Reopened rather "
                            f"than opening a second issue, so this version's history stays "
                            f"in one place."),
-                "close": (f"`upstream-watch` now renders this chart cleanly on `{version}`: "
-                          f"{run_url}"),
+                "close": (f"`upstream-watch`'s drift canary is clean on `{version}`: {run_url}" if kind == "drift" else
+                          f"`upstream-watch` now renders this chart cleanly on `{version}`: {run_url}"),
             }.get(vaction, f"{vaction} on `{version}`: {run_url}")
             worst = max(worst, act(vaction, vt, vnum, body, note))
 
     # --- the standing void issue ---
-    zstate, znum, zerr = find_issue(VOID_TITLE)
+    zstate, znum, zerr = find_issue(VOID_TITLE) if kind == "render" else ("none", None, None)
+    if kind == "drift":
+        zerr = None
     if zerr:
         print(f"\n  the void-issue search FAILED: {zerr}", file=sys.stderr)
-    zaction = decide_void(outcome=outcome, state=zstate)
-    print(f"\n  void issue: {VOID_TITLE}", file=sys.stderr)
+    zaction = decide_void(outcome=outcome, state=zstate) if kind == "render" else "noop"
+    print(f"\n  void issue: {VOID_TITLE if kind == 'render' else '(not consulted for the drift canary)'}", file=sys.stderr)
     print(f"    state={zstate} number={znum} -> {zaction}", file=sys.stderr)
     if zaction == "abstain":
         print("    ABSTAINING on the void issue for the same reason.", file=sys.stderr)

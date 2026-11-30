@@ -953,11 +953,76 @@ def self_test():
     print("== window pre-check ==")
     t("min window = bound + resync + slack", 300, min_window(60, 180))
 
+    print("== main(), driven through the REAL argument list the workflow passes ==")
+    import contextlib
+    import io
+    import tempfile
+
+    def run_main(fx, extra_args=(), mock_path=None):
+        reqs_, samples_, ev_, ctl_, requested_, window_ = fx
+        d = tempfile.mkdtemp(prefix="cua-main-")
+        mp, sp, ep, cp = (os.path.join(d, x) for x in ("mock.log", "samples.jsonl", "events.json", "ctl.log"))
+        with open(mp, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in reqs_))
+        with open(sp, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in samples_))
+        with open(ep, "w") as f:
+            json.dump(ev_, f)
+        with open(cp, "w") as f:
+            f.write(ctl_)
+        args = ["analyse", "--mock-log", mock_path or mp, "--samples", sp, "--bound", requested_, "--window", window_,
+                "--events", ep, "--ctl-log", cp] + list(extra_args)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc_ = main(args)
+        return rc_, buf.getvalue()
+
+    rcm, outm = run_main(_fixture())
+    t("main(): clean fixture exits like analyse() does", analyse(*_fixture())[1], rcm)
+    t("main(): prints the report and the completion sentinel with the same exit", True, ("%s exit=%d" % (ANALYSIS_SENTINEL, rcm)) in outm and "OVERALL" in outm)
+    # a FINDING fixture: find one by analyse() and require main() to agree
+    fnd = _fixture(subj_fire=False)
+    want_f = analyse(*fnd)[1]
+    rcf, outf = run_main(fnd)
+    t("main(): a fixture analyse() calls a non-zero verdict gives the same code through main()", want_f, rcf)
+    t("main(): ... with the matching sentinel", True, ("%s exit=%d" % (ANALYSIS_SENTINEL, want_f)) in outf)
+    rcv, outv = run_main(_fixture(), mock_path="/nonexistent/mock.log")
+    t("main(): an unreadable stand-in log is VOID (2) and carries the sentinel exit=2", (2, True), (rcv, ("%s exit=2" % ANALYSIS_SENTINEL) in outv))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        t("main(): a usage error keeps its own code", EXIT_USAGE, main(["analyse", "--samples", "x"]))
+    _an = globals()["analyse"]
+    try:
+        def _boom(*a, **k):
+            raise NameError("name 'an' is not defined")
+        globals()["analyse"] = _boom
+        rcx, outx = run_main(_fixture())
+    finally:
+        globals()["analyse"] = _an
+    t("main(): an UNEXPECTED EXCEPTION is VOID (2), never FINDING (1)", 2, rcx)
+    t("main(): the crash says the instrument crashed and NOTHING was measured, with no sentinel", (True, False),
+      ("INSTRUMENT CRASHED" in outx and "NOTHING was measured" in outx, ANALYSIS_SENTINEL in outx))
+
     print("%d arms, %d failed" % (n[0], len(fails)))
     return 0 if not fails else 1
 
 
+ANALYSIS_SENTINEL = "ANALYSIS-COMPLETE"
+
+
 def main(argv):
+    """Top level: a crash is a VOID (2), never a FINDING (1). Usage errors keep 64."""
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except BaseException as e:   # incl. KeyboardInterrupt: nothing was measured either way
+        import traceback
+        traceback.print_exc()
+        print("VOID: the INSTRUMENT CRASHED (%s: %s). NOTHING was measured. This is not a finding, not a pass and not 'the escalation did not fire'." % (type(e).__name__, e))
+        return EXIT_VOID
+
+
+def _main(argv):
     if argv[:1] == ["--self-test"]:
         return self_test()
     cmd = argv[0] if argv else ""
@@ -1038,6 +1103,9 @@ def main(argv):
         ctl = read_text(a["ctl-log"]) if "ctl-log" in a else None
         rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"])
         print_report(rep)
+        # SENTINEL: printed only after the analysis ran to the end; the workflow reads an exit 1 as a
+        # FINDING only when this line is present.
+        print("%s exit=%d" % (ANALYSIS_SENTINEL, rc))
         return rc
     sys.stderr.write(__doc__)
     return EXIT_USAGE
