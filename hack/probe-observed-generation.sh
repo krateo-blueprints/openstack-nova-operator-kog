@@ -994,6 +994,7 @@ og-probe-a is first on this line
   # changed) and that the mutant accepts a control that the real gate also accepts, so a no-op sed cannot pass.
   local MUT_SRC MUT_ORIG
   MUT_ORIG=$(declare -f debug_gate)
+  # shellcheck disable=SC2016  # a pattern matched against debug_gate's own SOURCE TEXT as declare -f prints it; expanding $PLACEHOLDER_* would make it match nothing and the mutation would not apply
   MUT_SRC=${MUT_ORIG//'"$PLACEHOLDER_B64" | "$PLACEHOLDER_NL_B64")'/'*)'}  # declare -f re-spaces the | alternation
   t "token gate mutation: the mutation APPLIED (function text changed)" differ "$([ "$MUT_SRC" != "$MUT_ORIG" ] && echo differ || echo same)"
   t "token gate mutation: the mutant has no PLACEHOLDER comparison left" 0 "$(printf '%s\n' "$MUT_SRC" | grep -c 'PLACEHOLDER_B64')"
