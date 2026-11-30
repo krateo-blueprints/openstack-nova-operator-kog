@@ -472,6 +472,16 @@ jobs:
       - name: The CRD fingerprint comparison must refuse a changed schema and fail safe on a bad baseline
         run: python3 hack/crd-shape-diff.py --self-test
 
+      # The daily canary's installer-pin drift check (upstream-watch.yaml). The
+      # arm to protect is VOID: an unreadable installer pin must never read as
+      # agreement or as a moved pin. Fixtures cover agree, mismatch and 20 void
+      # causes separately, and the reader is checked against the real smoke.yaml.
+      # Mutation-tested: swallowing Void into agree, reading main instead of the
+      # tag, lexical tag order, dropping the record-count control, ignoring the
+      # crds disagreement and mapping void to fail each turn this red.
+      - name: The installer-pin drift check must keep AGREE, MISMATCH and VOID distinct
+        run: python3 hack/installer-pin-drift.py --self-test
+
       # No probe in this repo deleted a managed CR and asserted the vendor
       # resource was gone and the finalizer released -- checked by reading every
       # `delete` line in all seven, each of which is teardown or a GC control.
