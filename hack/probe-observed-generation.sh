@@ -38,6 +38,10 @@
 #       3 VOID: something was not measured; that is NOT a pass.
 #       5 CREDENTIAL CANARY finding (debug on, the token's literal appeared in a log line);
 #         outranks VOID, ranks below 1 and 4.
+#         WIRING PROOF (PROBE_CANARY_WIRING_TARGET set, test-only): scans for the target OR
+#         the token, so it can only ADD to what the real canary looks for. Exit 5 is its
+#         EXPECTED outcome; it can never exit 0 and is NEVER evidence that no credential
+#         leaked. A target that never appears is VOID (3), not clean.
 #       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
 #         unmarked CR escalating, a log/event mismatch, not fired past the bound). An
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
@@ -509,6 +513,36 @@ canary_verdict() {
 # canary_hits <logtext> -> count of lines containing the placeholder literally.
 canary_hits() { printf '%s\n' "$1" | awk -v p="$PLACEHOLDER" 'index($0,p) {c++} END {print c+0}'; }
 
+# ---- WIRING PROOF (test-only) ------------------------------------------------------
+# The canary's exit-5 path is otherwise reachable by no offline arm. This lets ONE
+# dispatch prove detection -> FINDING line -> exit 5 by pointing the scan at a string
+# that is guaranteed to appear. It is built so it cannot be used to WEAKEN the canary:
+#   * empty or unset means the TOKEN value, never "match nothing";
+#   * a set target is scanned IN ADDITION to the token (a union), so a hit on either is a
+#     FINDING and the real canary still runs inside the same pass;
+#   * a wiring run has no CLEAN outcome at all: a target that never appears is
+#     VOID:wiring-not-proved (exit 3), so no setting yields a clean-looking result;
+#   * the run is marked, at start, at the canary and at the end, as not citable as clean.
+# canary_target <env value> -> the string the wiring scan adds to the token scan.
+canary_target() { if [ -n "$1" ]; then printf '%s' "$1"; else printf '%s' "$PLACEHOLDER"; fi; }
+# canary_hits_any <logtext> <target> -> count of lines containing the target OR the token.
+# ENVIRON, not -v: -v would interpret backslash escapes in an arbitrary target.
+canary_hits_any() { printf '%s\n' "$1" | T="$2" P="$PLACEHOLDER" awk 'index($0,ENVIRON["T"]) || index($0,ENVIRON["P"]) {c++} END {print c+0}'; }
+# wiring_verdict <total log lines> <hits> -> FINDING:<n> | VOID:capture-empty | VOID:wiring-not-proved
+wiring_verdict() {
+  if [ "$1" -eq 0 ]; then printf 'VOID:capture-empty'
+  elif [ "$2" -gt 0 ]; then printf 'FINDING:%s' "$2"
+  else printf 'VOID:wiring-not-proved'; fi
+}
+wiring_banner() {
+  printf '  ################################################################################\n'
+  printf '  ## CANARY WIRING PROOF -- NOT A CLEAN CANARY. This run scans for a test target. ##\n'
+  printf '  ## Do NOT cite it as evidence that no credential leaked: it can never say so.   ##\n'
+  printf '  ## EXPECTED RESULT: exit 5 (a red run). Exit 5 here is a PASS of the wiring.    ##\n'
+  printf '  ## Exit 3 (VOID) here means the wiring was NOT proved. Exit 0 is impossible.     ##\n'
+  printf '  ################################################################################\n'
+}
+
 # bound_gate <requested> <starting-values, one per line> -> PROCEED:<note> | VOID:<reason>
 # THE PRECONDITION OF THE WHOLE ESCALATION READING. See the header: the knob is
 # undocumented upstream, and a typo'd key or an unparseable value is invisible
@@ -758,6 +792,27 @@ og-probe-a is first on this line
   t "canary: an EMPTY capture is VOID, never CLEAN" VOID:capture-empty "$(canary_verdict "$(crlog_total '')" "$(canary_hits '')")"
   t "canary: empty capture with a (impossible) hit count still VOIDs" VOID:capture-empty "$(canary_verdict 0 3)"
   t "canary: counts every line, not once" 2 "$(canary_hits $'x-auth placeholder\nok\nplaceholder again')"
+  t "wiring target: unset is the token value" "$PLACEHOLDER" "$(canary_target "${UNSET_WIRING_PROBE:-}")"
+  t "wiring target: empty-but-present is the token value, never match-nothing" "$PLACEHOLDER" "$(canary_target '')"
+  t "wiring target: set is exactly that value" "Starting." "$(canary_target 'Starting.')"
+  t "wiring hits: counts the target" 1 "$(canary_hits_any $'a\nStarting. x\nb' 'Starting.')"
+  t "wiring hits: ALSO counts the token (union, the real canary still runs)" 1 "$(canary_hits_any $'a\nAuth: placeholder\nb' 'Starting.')"
+  t "wiring hits: a line with both counts once" 1 "$(canary_hits_any $'Starting. placeholder\nb' 'Starting.')"
+  t "wiring hits: a backslash in the target is literal, not an escape" 1 "$(canary_hits_any $'a\\nb\nc' 'a\nb')"
+  t "wiring verdict: a hit is a FINDING" FINDING:2 "$(wiring_verdict 9 2)"
+  t "wiring verdict: NO hit is VOID, never CLEAN (a target that never appears cannot weaken it)" VOID:wiring-not-proved "$(wiring_verdict 9 0)"
+  t "wiring verdict: an empty capture is VOID" VOID:capture-empty "$(wiring_verdict 0 0)"
+  t "wiring verdict: no input yields CLEAN" 0 "$(for a in '0 0' '9 0' '9 1' '0 3'; do wiring_verdict $a; done | grep -c '^CLEAN')"
+  t "wiring banner: says it is a wiring proof" 1 "$(wiring_banner | grep -c 'CANARY WIRING PROOF')"
+  t "wiring banner: says it is NOT a clean canary" 1 "$(wiring_banner | grep -c 'NOT A CLEAN CANARY')"
+  t "wiring banner: states exit 5 is expected" 1 "$(wiring_banner | grep -c 'EXPECTED RESULT: exit 5')"
+  t "wiring banner: states exit 0 is impossible" 1 "$(wiring_banner | grep -c 'Exit 0 is impossible')"
+  # Source-shape arms: the marker is called at start, at the canary and at the end, each under [ -n "$WIRE" ].
+  t "wiring: banner is called at exactly the 3 sites" 3 "$(grep -c '^ *wiring_banner$' "${BASH_SOURCE[0]}")"
+  t "wiring: every call site sits under an [ -n \"\$WIRE\" ] guard" 3 "$(grep -B3 '^ *wiring_banner$' "${BASH_SOURCE[0]}" | grep -c 'if \[ -n "\$WIRE" \]')"
+  t "wiring: debug off in wiring mode is VOID, not skipped" 1 "$(grep -c 'CANARY=VOID:wiring-debu[g]-off' "${BASH_SOURCE[0]}")"
+  t "wiring: the start-of-run marker announces the request" 1 "$(grep -c 'say "CANARY WIRING PROOF reques[t]ed' "${BASH_SOURCE[0]}")"
+  t "wiring: the final result line is printed" 1 "$(grep -c 'WIRING PROOF result: exi[t] %s' "${BASH_SOURCE[0]}")"
   t "Starting: 0s is read as 0s" 0s "$(starting_values "$NOESC")"
   t "Starting: explicit value" "20m" "$(starting_values '{"message":"Starting.","createOutcomeUnresolvedAfter":"20m"}')"
   t "Starting: a Starting line WITHOUT the key yields nothing (pre-1.4.0 or unreadable)" "" \
@@ -1001,6 +1056,13 @@ case "$dgate" in
   *) void "${dgate#VOID:} -- nothing was created and nothing was measured." ;;
 esac
 DEBUG_ON=0; printf '%s\n' "$DBG_READ" | grep -qx true && DEBUG_ON=1
+# WIRING PROOF input (test-only). Empty/unset = the real canary, byte-comparable to before.
+WIRE="${PROBE_CANARY_WIRING_TARGET:-}"
+case "$WIRE" in *$'\n'*|*$'\r'*) void "PROBE_CANARY_WIRING_TARGET must be a single line." ;; esac
+if [ -n "$WIRE" ]; then
+  say "CANARY WIRING PROOF requested (target: '$WIRE')"
+  wiring_banner
+fi
 
 say "creating REAL objects (no --dry-run) against the unroutable endpoint"
 K -n "$NS" create secret generic og-probe-token --from-literal=token=$PLACEHOLDER --dry-run=client -o yaml \
@@ -1149,7 +1211,20 @@ done < <(kinds)
 
 say "CREDENTIAL CANARY (the Secret's literal value must appear in NO provider log line)"
 CANARY=skipped
-if [ "$DEBUG_ON" -eq 1 ]; then
+if [ -n "$WIRE" ]; then
+  wiring_banner
+  if [ "$DEBUG_ON" -eq 1 ]; then
+    WTARGET=$(canary_target "$WIRE")
+    CANARY=$(wiring_verdict "$TOTAL_LOG" "$(canary_hits_any "$LOGALL" "$WTARGET")")
+    case "$CANARY" in
+      FINDING:*) bad "WIRING PROOF: detection worked -- ${CANARY#FINDING:} provider log line(s) contain '$WTARGET' (or the token). The exit-5 mapping below is what is under test; this is NOT a credential finding." ;;
+      *) printf '\033[33m  WIRING NOT PROVED (%s): the target was not found in %s captured line(s), so nothing about the canary was shown. Never read as clean.\033[0m\n' "${CANARY#VOID:}" "$TOTAL_LOG" >&2 ;;
+    esac
+  else
+    CANARY=VOID:wiring-debug-off
+    printf '\033[33m  WIRING NOT PROVED: debug is off (read back), so the canary never ran. Dispatch with debug on.\033[0m\n' >&2
+  fi
+elif [ "$DEBUG_ON" -eq 1 ]; then
   CANARY=$(canary_verdict "$TOTAL_LOG" "$(canary_hits "$LOGALL")")
   case "$CANARY" in
     CLEAN) ok "canary: 0 of $TOTAL_LOG provider log lines contain '$PLACEHOLDER' with debug ON (read back): no credential material in the log at this level" ;;
@@ -1210,4 +1285,9 @@ elif [ "$esc_rc" -eq 4 ]; then final=4
 elif [ "${CANARY%%:*}" = FINDING ]; then final=5
 elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ] || [ "${CANARY%%:*}" = VOID ]; then final=3
 else final=0; fi
+if [ -n "$WIRE" ]; then
+  wiring_banner
+  printf '  WIRING PROOF result: exit %s (CANARY=%s). %s\n' "$final" "$CANARY" \
+    "$([ "$final" -eq 5 ] && echo 'Exit 5 is the EXPECTED outcome: detection, the FINDING line and the exit-5 mapping all held.' || echo 'Not the expected exit 5: the wiring was NOT proved by this run (a status/escalation finding outranks 5, or the target was absent).')"
+fi
 exit "$final"
