@@ -82,6 +82,29 @@ permissions:
   contents: read
 
 jobs:
+  # Does smoke.yaml's `platform` arm still track the installer's oasgen-provider
+  # pin (read at the installer's newest TAG)? A SEPARATE JOB so that it neither
+  # waits for the kind cluster nor can its VOID be masked by that job's result.
+  # Deliberately here and not in smoke.yaml: PR CI stays hermetic, so an
+  # installer-side outage or rename can never redden an unrelated pull request.
+  # AGREE files nothing; MISMATCH files one de-duplicated issue; an unreadable
+  # input is a VOID, which fails THIS job loudly (exit 3) and files only the
+  # standing void issue, never a drift issue. See hack/installer-pin-drift.py.
+  installer-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The checker's own verdict table, before any network read
+        run: python3 hack/installer-pin-drift.py --self-test
+      - name: Compare the installer's oasgen-provider pin with the platform arm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 hack/installer-pin-drift.py "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
   watch:
     runs-on: ubuntu-latest
     timeout-minutes: 35
