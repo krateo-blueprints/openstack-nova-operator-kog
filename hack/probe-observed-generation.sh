@@ -270,9 +270,23 @@ starting_values() {
     | while IFS= read -r l; do v=$(kv createOutcomeUnresolvedAfter "$l"); [ -z "$v" ] || printf '%s\n' "$v"; done
 }
 
-# dur_seconds <go-duration> -> integer seconds, or ? if not a plain h/m/s duration.
+# dur_seconds <duration> -> integer seconds, or ? if it cannot be read exactly.
+# TWO FORMS, because the real 1.4.0 Starting line (run 46381031338) emits int64
+# NANOSECONDS ("maxErrorRetryInterval":90000000000 = the documented 90s) while
+# other places print Go strings ("1m0s"):
+#   - a bare integer is NANOSECONDS: 60000000000 -> 60, 0 -> 0. It must be a whole
+#     number of seconds and at most 15 digits (exact in awk), else ?. A bare 60 is
+#     therefore ? and never 60 seconds: widening "any number is seconds" would turn
+#     60000000000 into 1,900 years and silently invert every age test.
+#   - h/m/s units: 15m, 1m0s, 1h2m3s.
 dur_seconds() {
   case "$1" in ''|*[!0-9hms]*) printf '?'; return ;; esac
+  case "$1" in
+    *[!0-9]*) ;;
+    *) case "${#1}" in 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15) ;; *) printf '?'; return ;; esac
+       printf '%s' "$1" | awk '{ if ($0 % 1000000000 == 0) printf "%d\n", $0 / 1000000000; else print "?" }'
+       return ;;
+  esac
   printf '%s' "$1" | awk '{ s=$0; t=0; ok=1
     while (length(s)>0) { if (match(s,/^[0-9]+[hms]/)) { v=substr(s,1,RLENGTH-1)+0; u=substr(s,RLENGTH,1); t+=v*(u=="h"?3600:(u=="m"?60:1)); s=substr(s,RLENGTH+1) } else { ok=0; break } }
     if (ok) print t; else print "?" }'
@@ -624,6 +638,32 @@ self_test() {
   t "gate: unparseable Starting value -> VOID" VOID "$(bound_gate 60s '1.5s' | cut -d: -f1)"
   t "gate: unparseable requested value -> VOID" VOID "$(bound_gate sixty 60s | cut -d: -f1)"
 
+  # THE REAL 1.4.0 SHAPE (run 46381031338): Starting.'s durations are int64
+  # NANOSECONDS, e.g. "maxErrorRetryInterval":90000000000 (= the documented 90s).
+  # A fixture that can only say "0s" cannot express this, so these use it verbatim.
+  local REAL0 REAL60
+  REAL0='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":0,"maxErrorRetryInterval":90000000000,"minErrorRetryInterval":1000000000,"workers":5,"otelExportInterval":30000000000}'
+  REAL60='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":60000000000,"maxErrorRetryInterval":90000000000,"minErrorRetryInterval":1000000000,"workers":5,"otelExportInterval":30000000000}'
+  t "real: Starting reads the bare integer 0" 0 "$(starting_values "$REAL0")"
+  t "real: Starting reads 60000000000" 60000000000 "$(starting_values "$REAL60")"
+  t "real: the sibling 90000000000 is the documented 90s (unit proof)" 90 "$(dur_seconds "$(kv maxErrorRetryInterval "$REAL60")")"
+  t "dur: bare 0 is 0 seconds" 0 "$(dur_seconds 0)"
+  t "dur: 60000000000 ns is 60 seconds, NOT 60000000000" 60 "$(dur_seconds 60000000000)"
+  t "dur: 900000000000 ns is 900 seconds" 900 "$(dur_seconds 900000000000)"
+  t "dur: a bare integer that is not whole seconds is ?, not rounded" '?' "$(dur_seconds 1500000000)"
+  t "dur: a bare small integer (60) is ?, never 60 seconds" '?' "$(dur_seconds 60)"
+  t "dur: an absurdly long integer is ?" '?' "$(dur_seconds 99999999999999999999)"
+  t "dur: Go string form still parses" 60 "$(dur_seconds 1m0s)"
+  t "bound: real 0 takes the default" 900 "$(esc_bound "$(starting_values "$REAL0")")"
+  t "bound: real 60000000000 is 60" 60 "$(esc_bound "$(starting_values "$REAL60")")"
+  t "age: real 0 bound, 1301s old marker is past (the run that VOIDed)" past "$(esc_age_class 1301 "$(esc_bound "$(starting_values "$REAL0")")")"
+  t "gate: requested 60s, real Starting 60000000000 -> PROCEED" PROCEED "$(bound_gate 60s "$(starting_values "$REAL60")" | cut -d: -f1)"
+  t "gate: requested 60s, real Starting 0 -> VOID not delivered" VOID "$(bound_gate 60s "$(starting_values "$REAL0")" | cut -d: -f1)"
+  t "gate: requested 60s, real Starting 900000000000 -> VOID not delivered" VOID "$(bound_gate 60s 900000000000 | cut -d: -f1)"
+  t "gate: requested empty, real Starting 0 -> PROCEED, take the default" PROCEED "$(bound_gate '' "$(starting_values "$REAL0")" | cut -d: -f1)"
+  t "gate: requested empty, real Starting 60000000000 -> VOID" VOID "$(bound_gate '' "$(starting_values "$REAL60")" | cut -d: -f1)"
+  t "gate: mixed forms agree (60000000000 and 1m0s) -> PROCEED" PROCEED "$(bound_gate 60s $'60000000000\n1m0s' | cut -d: -f1)"
+
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
   t "one ZERO fails, labelled LITERAL-ZERO" "1 LITERAL-ZERO(1)" "$(verdict ABSENT ZERO ABSENT)"
@@ -810,8 +850,8 @@ if [ -z "$START_VAL" ]; then
   ESC_TOK+=("VOID:no-starting-line")
 else
   case "$START_VAL" in
-    0s) printf '  createOutcomeUnresolvedAfter=0s  -> 0s means TAKE THE DEFAULT (%ss). This is correct and is NOT a misconfiguration or a finding.\n' "$ESC_DEFAULT_BOUND" ;;
-    *)  printf '  createOutcomeUnresolvedAfter=%s  -> explicit bound, not the default\n' "$START_VAL" ;;
+    0|0s) printf '  createOutcomeUnresolvedAfter=%s  -> 0 (the 1.4.0 log emits nanoseconds; 0s in string form) means TAKE THE DEFAULT (%ss). This is correct and is NOT a misconfiguration or a finding.\n' "$START_VAL" "$ESC_DEFAULT_BOUND" ;;
+    *)  printf '  createOutcomeUnresolvedAfter=%s  -> explicit bound of %ss, not the default\n' "$START_VAL" "$(dur_seconds "$START_VAL")" ;;
   esac
   [ "$START_DISTINCT" -le 1 ] || printf '  note: %s different createOutcomeUnresolvedAfter values across controllers; the first is used for the bound\n' "$START_DISTINCT"
 fi
