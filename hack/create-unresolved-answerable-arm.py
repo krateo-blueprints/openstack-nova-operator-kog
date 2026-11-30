@@ -27,6 +27,13 @@ THIS ARM puts ComputeVolumeAttachment into the marked-and-past-bound state again
 RESPONDING endpoint, so the :947 escalation is actually reachable and the must-be-absent
 reading becomes falsifiable.
 
+THE CONTROL MUST ANSWER A DECLARED STATUS. Run 46442112754 (oasgen 1.5.1) answered the control 201 and
+the control FAILED: the marker was present. Cause (measured): the create operation declares ONLY 200
+and upstream's HasValidStatusCode is an EXACT MATCH against the declared 2xx codes merged with the
+verb's successCodes, not a 2xx range check, so 201 was as undeclared as the subject's 202 and could
+not discriminate. precheck now asserts the dual: CONTROL_STATUS must be in the declared set, else
+void:control-status-not-declared.
+
 THE CREATE IS ANSWERED 202 WITH NO BODY (a decision, not a default). A 202 with no body is a
 COMPLETED response that carries no identifier: the create outcome cannot be resolved into one,
 which is the genuine "create outcome unknown" shape the marker exists for, and it is real Nova
@@ -37,7 +44,8 @@ ARMS
   subject  ComputeVolumeAttachment, create answered 202 + empty body, GET answers 404.
            MEASUREMENT, not pass/fail: does the :947 escalation fire on an answerable kind
            with a configured bound?
-  control  the same kind, create answered 201 + a resolvable identifier, GET then answers 200.
+  control  the same kind, create answered 200 (CONTROL_STATUS: a status the document DECLARES, read
+           from the document by precheck, never assumed) + a body carrying the identifier, GET then 200.
            Must show NO marker and NO escalation: it proves the subject's marker came from the
            ambiguous create and not from the kind.
 
@@ -73,6 +81,7 @@ SUBCOMMANDS
   --self-test                          offline
 """
 import base64
+import copy
 import http.server
 import json
 import os
@@ -162,9 +171,12 @@ def arm_by_srv(srv):
     return ""
 
 
+CONTROL_STATUS = 200
+
+
 def respond(method, path, state):
     """-> (code, obj|None, arm). The subject's create is 202 with NO BODY; its GET is 404.
-    The control's create is 201 with an identifier, and its GET then answers 200."""
+    The control's create is CONTROL_STATUS (200, declared) with an identifier, and its GET then answers 200."""
     pre = "/v2.1/%s/servers/" % PROJ
     p = path.split("?")[0]
     if not p.startswith(pre):
@@ -184,7 +196,7 @@ def respond(method, path, state):
             return 202, None, arm
         with state.lock:
             state.created.add(arm)
-        return 201, att, arm
+        return CONTROL_STATUS, att, arm
     if vol == d["vol"] and method == "GET":
         with state.lock:
             have = arm in state.created
@@ -276,8 +288,10 @@ def condense(obj):
         if isinstance(c, dict):
             conds.append({"type": c.get("type", ""), "status": c.get("status", ""),
                           "reason": c.get("reason", ""), "message": str(c.get("message", ""))[:800]})
+    st = obj.get("status")
+    raw = st.get("conditions") if isinstance(st, dict) else None
     return {"marker": MARKER in ann, "marker_value": str(ann.get(MARKER, "")) if MARKER in ann else None,
-            "conds": conds}
+            "conds": conds, "conds_read": isinstance(raw, list)}
 
 
 def sample_once(arm):
@@ -419,10 +433,25 @@ def judge_subject(reqs, samples, events, ctl, bound_s, resync_s):
     if len(ok) < MIN_SAMPLES:
         rep.update(verdict="VOID", why="only %d readable subject status samples (need >= %d)" % (len(ok), MIN_SAMPLES))
         return rep
+    # THREE distinct non-True states, never one "missing": a reader must be able to tell an
+    # existence-answerable kind that does not report the condition (itself a finding to report
+    # upstream) from one that reports it False, from a status we could not read at all.
+    if not any(s.get("conds_read", True) for s in ok):
+        rep["existence_answerable"] = "unreadable"
+        rep.update(verdict="VOID", why="void:existence-answerable-conditions-unreadable -- status.conditions is not a list on any of %d readable samples, so ExistenceAnswerable cannot be read" % len(ok))
+        return rep
     ans = [c for c in (cond(s, "ExistenceAnswerable") for s in ok) if c]
-    rep["existence_answerable"] = ans[-1]["status"] if ans else "missing"
-    if not ans or ans[-1]["status"] != "True":
-        rep.update(verdict="VOID", why="the subject does not report ExistenceAnswerable=True on the cluster (%s), so it is not the answerable kind this arm is about" % rep["existence_answerable"])
+    if not ans:
+        types = sorted({c["type"] for s in ok for c in s.get("conds", [])})
+        rep["existence_answerable"] = "absent"
+        rep["condition_types_seen"] = types
+        rep.update(verdict="VOID", why="void:existence-answerable-absent -- status.conditions is readable (types seen: %s) but NO sample carries an ExistenceAnswerable condition: the kind does not report it. If the control is clean this is itself a finding about an existence-answerable kind" % (types or "none"))
+        return rep
+    last = ans[-1]
+    rep["existence_answerable"] = last["status"]
+    rep["existence_answerable_condition"] = {"reason": last.get("reason", ""), "message": last.get("message", "")}
+    if last["status"] != "True":
+        rep.update(verdict="VOID", why="void:existence-answerable-not-true -- the condition is PRESENT with status %r (reason %r), so the kind reports it unanswerable; it is not the answerable kind this arm is about" % (last["status"], last.get("reason", "")))
         return rep
     marked = [s for s in ok if s.get("marker")]
     if not marked:
@@ -487,8 +516,8 @@ def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
     if not cs:
         rep.update(verdict="VOID", why="the stand-in received ZERO create requests for the control, so 'no marker' proves nothing")
         return rep
-    if not any(r.get("code") == 201 for r in cs):
-        rep.update(verdict="VOID", why="no control create was answered 201 (codes %s), so the outcome was never resolvable" % sorted({r.get("code") for r in cs}))
+    if not any(r.get("code") == CONTROL_STATUS for r in cs):
+        rep.update(verdict="VOID", why="no control create was answered %d (codes %s), so the outcome was never resolvable" % (CONTROL_STATUS, sorted({r.get("code") for r in cs})))
         return rep
     ok = sorted([s for s in samples if s.get("arm") == "control" and s.get("ok")], key=lambda s: s["t"])
     rep["samples_ok"] = len(ok)
@@ -508,11 +537,11 @@ def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
     marked = any(s.get("marker") for s in ok)
     rep.update(marker_seen=marked, escalation_log_lines=nlog, escalation_events=tot)
     if marked:
-        rep.update(verdict="FINDING", why="the CONTROL carries the %s marker although its create was answered 201 with an identifier: the marker is not specific to the ambiguous create, so the subject's marker proves nothing" % MARKER)
+        rep.update(verdict="FINDING", why="the CONTROL carries the %s marker although its create was answered %d (a status the document declares) with an identifier: the marker is not specific to the ambiguous create, so the subject's marker proves nothing" % (MARKER, CONTROL_STATUS))
     elif nlog or tot:
         rep.update(verdict="FINDING", why="UNMARKED CR ESCALATED (log=%d, events=%d)" % (nlog, tot))
     else:
-        rep.update(verdict="PASS", why="no marker and no escalation over %.0fs after a resolvable 201 create" % span)
+        rep.update(verdict="PASS", why="no marker and no escalation over %.0fs after a resolvable %d create" % (span, CONTROL_STATUS))
     return rep
 
 
@@ -673,13 +702,19 @@ def precheck(oas, rd):
     if declares_202(cc):
         void.append("void:create-declares-202 -- branch B: a declared 202 is a SUCCESS with no body, the create would be stamped succeeded and no marker would be set")
     sc = cv.get("successCodes")
+    # THE DUAL: the control's status must be DECLARED (exact match against the declared 2xx codes
+    # merged with successCodes, as upstream's HasValidStatusCode does), else it is as unresolved
+    # as the subject.
+    declared = {str(c) for c in cc} | {str(x) for x in (sc if isinstance(sc, list) else ([sc] if sc is not None else []))}
+    if str(CONTROL_STATUS) not in declared:
+        void.append("void:control-status-not-declared -- the control is answered %d but the create declares %s (successCodes %s): an exact-match check treats it as undeclared, the control would be as unresolved as the subject and could not discriminate" % (CONTROL_STATUS, sorted(cc), sc))
     if sc is not None and any(str(x) in ("202", "2XX") for x in (sc if isinstance(sc, list) else [sc])):
         void.append("void:successCodes-lists-202 -- branch B again, by the verb's successCodes")
     if _walk_keys(cv, lambda k: "async" in k.lower()):
         void.append("void:create-is-async -- branch C: the create verb declares async config, so a 202 is an operation handle and existence returns at worker.go:872 before :920 and :947")
     if void:
         return EXIT_VOID, out + void
-    out.append("precheck OK: 202 is undeclared on create (branch A), successCodes does not list it, the create verb is not async; the detector saw 202 on delete")
+    out.append("precheck OK: 202 is undeclared on create (branch A), successCodes does not list it, the create verb is not async; the detector saw 202 on delete; the control's %d is declared on create" % CONTROL_STATUS)
     return EXIT_OK, out
 
 
@@ -705,7 +740,7 @@ def load_rd_from_render(text, suffix="-volume-attachment"):
 # SELF-TEST
 # ---------------------------------------------------------------------------
 def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj_fire=True, subj_events=1,
-             subj_log=1, ev_type="Warning", subj_create=202, ctl_create=True, start_bound="60000000000",
+             subj_log=1, ev_type="Warning", subj_create=202, ctl_create=True, ctl_code=200, conds_read=True, answerable_present=True, start_bound="60000000000",
              esc_bound="1m0s", answerable="True", ctl_marker=False, ctl_escalated=False, extra_ctl="", resync="180000000000", dname="nova-cua-volume-attachment-controller",
              requested="60s", window="600", subj_creates=1, n=40, step=15):
     t0 = 1_000_000.0
@@ -714,12 +749,12 @@ def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj
         reqs.append({"ts": t0 + 5 + i, "m": "POST", "p": "/v2.1/p/servers/srv-subject/os-volume_attachments", "arm": "subject", "code": subj_create, "ua": "ctl"})
     reqs.append({"ts": t0 + 6, "m": "GET", "p": "/v2.1/p/servers/srv-subject/os-volume_attachments/vol-subject", "arm": "subject", "code": 404, "ua": "ctl"})
     if ctl_create:
-        reqs.append({"ts": t0 + 5, "m": "POST", "p": "/v2.1/p/servers/srv-control/os-volume_attachments", "arm": "control", "code": 201, "ua": "ctl"})
+        reqs.append({"ts": t0 + 5, "m": "POST", "p": "/v2.1/p/servers/srv-control/os-volume_attachments", "arm": "control", "code": ctl_code, "ua": "ctl"})
     samples = []
     for i in range(n):
         t = t0 + 10 + i * step
-        s = {"t": t, "arm": "subject", "ok": True, "marker": subj_marker and i >= 1, "marker_value": "x",
-             "conds": [{"type": "ExistenceAnswerable", "status": answerable, "reason": "ExistenceAnswerable", "message": ""},
+        s = {"t": t, "arm": "subject", "ok": True, "marker": subj_marker and i >= 1, "marker_value": "x", "conds_read": conds_read,
+             "conds": ([{"type": "ExistenceAnswerable", "status": answerable, "reason": "ExistenceAnswerable", "message": ""}] if answerable_present else []) + [
                        {"type": "Ready", "status": "False", "reason": REASON if (subj_fire and t > t0 + 10 + 60 + 180) else "CreateOutcomeUnknown",
                         "message": subj_msg}]}
         samples.append(s)
@@ -808,7 +843,7 @@ def self_test():
     t("subject GET after the create is still 404", 404, call("GET", "srv-subject/os-volume_attachments/vol-subject")[0])
     t("control GET before its create is 404", 404, call("GET", "srv-control/os-volume_attachments/vol-control")[0])
     c_post = call("POST", "srv-control/os-volume_attachments")
-    t("control create -> 201", 201, c_post[0])
+    t("control create -> CONTROL_STATUS (a declared 200)", 200, c_post[0])
     t("control create carries the identifier", "vol-control", json.loads(c_post[1])["volumeAttachment"]["volumeId"])
     t("control GET after its create is 200", 200, call("GET", "srv-control/os-volume_attachments/vol-control")[0])
     t("unknown server is 404 with no arm", 404, call("GET", "srv-nope/os-volume_attachments/x")[0])
@@ -890,6 +925,29 @@ def self_test():
     t("marker visible for less than the needed span and not fired -> VOID", "VOID", verdicts(rep)["subject"] if rep["arms"] else "VOID")
     rep, rc = run(answerable="False")
     t("subject not ExistenceAnswerable=True -> VOID (premise failed)", "VOID", verdicts(rep)["subject"])
+    print("== ExistenceAnswerable: three distinct non-True states, each its own VOID reason ==")
+    rep, rc = run(answerable_present=False)
+    t("condition ABSENT (conditions readable) -> VOID void:existence-answerable-absent", ("VOID", "absent", True),
+      (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-absent" in rep["arms"][0]["why"]))
+    rep, rc = run(answerable="False")
+    t("condition PRESENT with status False -> VOID void:existence-answerable-not-true", ("VOID", "False", True),
+      (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-not-true" in rep["arms"][0]["why"]))
+    rep, rc = run(conds_read=False, answerable_present=False)
+    t("status.conditions NOT READABLE -> VOID void:existence-answerable-conditions-unreadable", ("VOID", "unreadable", True),
+      (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable"), "void:existence-answerable-conditions-unreadable" in rep["arms"][0]["why"]))
+    rep, rc = run()
+    t("condition PRESENT True -> proceeds (MEASURED)", ("MEASURED", "True"), (verdicts(rep)["subject"], rep["arms"][0].get("existence_answerable")))
+    sm = condense({"metadata": {}, "status": {"conditions": []}})
+    sn = condense({"metadata": {}, "status": {"conditions": "x"}})
+    t("condense: [] is readable, a non-list is not", (True, False), (sm["conds_read"], sn["conds_read"]))
+
+    print("== the control's status must be one the document DECLARES ==")
+    rep, rc = run(ctl_code=201)
+    t("a control answered an UNDECLARED code (201) is VOID, never a verdict", "VOID", verdicts(rep)["control"])
+    rep, rc = run()
+    t("a control whose marker clears (declared 200) PASSES", "PASS", verdicts(rep)["control"])
+    rep, rc = run(ctl_marker=True)
+    t("a control whose marker PERSISTS despite a declared status is still the FINDING", "FINDING", verdicts(rep)["control"])
     rep, rc = run(subj_log=2)
     t("duplicate escalation line -> FINDING", "FINDING", verdicts(rep)["subject"])
     rep, rc = run(ev_type="Normal")
@@ -944,6 +1002,23 @@ def self_test():
     t("a 2XX wildcard on create counts as declaring 202", 2, precheck(o, rd())[0])
     rc2, l2 = precheck(oas_ok, rd({"successCodes": [200, 202]}))
     t("successCodes listing 202 -> VOID successCodes-lists-202", (2, True), (rc2, any(x.startswith("void:successCodes-lists-202") for x in l2)))
+    t("our actual shape declares the control's status (200) -> proceeds", 0, precheck(oas_ok, rd())[0])
+    oas_201 = copy.deepcopy(oas_ok)
+    oas_201["paths"]["/servers/{server_id}/os-volume_attachments"]["post"]["responses"] = {"201": {}}
+    rcc, lcc = precheck(oas_201, rd())
+    t("create declaring only 201 (control's 200 undeclared) -> VOID control-status-not-declared", (2, True),
+      (rcc, any(x.startswith("void:control-status-not-declared") for x in lcc)))
+    t("200 undeclared but listed in successCodes proceeds (merged set)", 0, precheck(oas_201, rd({"successCodes": [200]}))[0])
+    # MUTATION PROOF: the new check must be able to fail. Mutate the constant to the 201 that
+    # failed run 46442112754 against the REAL shape of our document and require VOID.
+    _saved = CONTROL_STATUS
+    globals()["CONTROL_STATUS"] = 201
+    try:
+        mrc, ml = precheck(oas_ok, rd())
+    finally:
+        globals()["CONTROL_STATUS"] = _saved
+    t("MUTATION PROOF: CONTROL_STATUS=201 against a create declaring only 200 is VOID (the run-46442112754 error, caught before the cluster)", (2, True),
+      (mrc, any(x.startswith("void:control-status-not-declared") for x in ml)))
     t("successCodes without 202 proceeds", 0, precheck(oas_ok, rd({"successCodes": [200]}))[0])
     rc3, l3 = precheck(oas_ok, rd({"async": {"pollInterval": 5}}))
     t("an async create verb -> VOID create-is-async", (2, True), (rc3, any(x.startswith("void:create-is-async") for x in l3)))

@@ -10,7 +10,7 @@ name: create-unresolved-answerable-arm
 # Full argument and the three conjunctive conditions: hack/create-unresolved-answerable-arm.py.
 #
 # SUBJECT: create answered 202 + no body. A MEASUREMENT of whether CreateOutcomeUnresolved fires
-# on an answerable kind with a configured bound.  CONTROL: create answered 201 + identifier:
+# on an answerable kind with a configured bound.  CONTROL: create answered 200 (declared by the document; precheck asserts it) + identifier:
 # no marker, no escalation.
 #
 # CREDENTIAL-FREE: the token Secret is created by this run as the literal `placeholder`; if one
@@ -175,7 +175,7 @@ jobs:
       # The stand-in must ANSWER and must DISCRIMINATE: the subject's create is 202 with no body,
       # read from inside its own pod with the self-check User-Agent (excluded from the analysis).
       # The subject create here is a REAL request, so it is excluded by UA, not by absence.
-      - name: Stand-in control -- 202 with no body for the subject, 201 with an identifier for the control
+      - name: Stand-in control -- 202 with no body for the subject, 200 (declared) with an identifier for the control
         run: |
           set -uo pipefail
           export LC_ALL=C
