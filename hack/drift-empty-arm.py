@@ -55,10 +55,13 @@ THE PROGRESS SEQUENCE (subject-a only; a fifth, separately-judged line "progress
     PASS     no N == M, and 1..M-1 were all observed.
     MEASURED a partial sequence (window or sampler saw too little): NOT evidence of a ceiling.
     VOID     (a) the installed oasgen is below 1.1.0 or unproven: the text did not exist
-             (drift.go is 6894 bytes at 1.0.0/1.0.1, 10041 from 1.1.0; boundary measured at the adjacent tags, not inferred from a size change), so VOID-by-version;
+             (drift.go is 6895 bytes at 1.0.0/1.0.1, 10042 from 1.1.0; boundary measured at the adjacent tags, not inferred from a size change), so VOID-by-version;
              (b) subject-a was itself VOID; (c) the samples carry no message field (an old
              sampler); (d) ZERO progress strings in any sample: the POSITIVE CONTROL failed, so
              an absent `5 of 5` is unreadable and is reported as VOID, never as "none seen".
+  EXIT CODE: the progress line is a SECOND, independent question and does NOT affect the exit
+  code except as a FINDING (exit 1). A progress VOID/MEASURED is printed on its own line and the
+  four drift arms alone decide the exit, so a dispatch below 1.1.0 keeps its good drift reading.
   Also reported: the ordered de-duplicated sequence with first-seen times, and the first message
   AFTER the last progress string, verbatim, compared to the predicted replacement form.
 
@@ -94,7 +97,7 @@ PROJ = "p"
 PLACEHOLDER_B64 = "cGxhY2Vob2xkZXI="   # base64("placeholder")
 PROGRESS_RE = re.compile(r"drift check (\d+) of (\d+)")
 REPLACEMENT_RE = re.compile(r"the same difference has been reported on \d+ consecutive checks")
-PROGRESS_MIN_VERSION = (1, 1, 0)   # first appearance, measured at the ADJACENT tags 1.0.1 (absent) and 1.1.0 (present); drift.go 6894 B -> 10041 B
+PROGRESS_MIN_VERSION = (1, 1, 0)   # first appearance, measured at the ADJACENT tags 1.0.1 (absent) and 1.1.0 (present); drift.go 6895 B -> 10042 B
 SELFCHECK_UA = "drift-arm-selfcheck"
 
 QUOTA_POPULATED = {"cores": 20, "instances": 10, "ram": 51200, "key_pairs": 100,
@@ -300,7 +303,7 @@ def progress_report(samples, subject_reqs, version, subject_verdict):
         return rep
     if v < PROGRESS_MIN_VERSION:
         rep.update(cause="version", why="VOID-by-version: oasgen %s is below 1.1.0, where `drift check %%d of %%d` first appeared "
-                   "(drift.go is 6894 bytes at 1.0.0 and 1.0.1 with no driftProgress, 10041 from 1.1.0; the boundary was measured at the adjacent tag, not inferred from a size change). The string CANNOT exist "
+                   "(drift.go is 6895 bytes at 1.0.0 and 1.0.1 with no driftProgress, 10042 from 1.1.0; the boundary was measured at the adjacent tag, not inferred from a size change). The string CANNOT exist "
                    "here: this is neither a finding nor an absence." % version)
         return rep
     if subject_verdict != "PASS":
@@ -466,9 +469,11 @@ def analyse(reqs, samples, events, ctl_text, bad_lines=0, version=None):
         rep["arms"].append(judge_arm(a, reqs, samples, ev, lines, resync))
     sa = [a for a in rep["arms"] if a["arm"] == "subject-a"][0]
     rep["progress"] = progress_report(samples, [r for r in reqs if r.get("arm") == "subject-a"], version, sa["verdict"])
-    # A progress VOID whose cause is subject-a itself (not reproduced / not measured) adds nothing:
-    # that arm's own verdict already carries the exit code. Every other progress verdict counts.
-    vs = [x["verdict"] for x in rep["arms"]] + ([] if rep["progress"].get("cause") == "subject" else [rep["progress"]["verdict"]])
+    # TWO INDEPENDENT QUESTIONS. The four drift arms (valid at every version) own the exit code.
+    # The progress line (valid only from 1.1.0) is reported on its own line and contributes ONLY
+    # when it is a FINDING (an N == M, which contradicts upstream's code reading). A progress
+    # VOID or MEASURED is printed, but never discards a good drift measurement.
+    vs = [x["verdict"] for x in rep["arms"]] + (["FINDING"] if rep["progress"]["verdict"] == "FINDING" else [])
     return rep, (EXIT_VOID if "VOID" in vs else EXIT_FINDING if "FINDING" in vs else EXIT_OK)
 
 
@@ -759,21 +764,23 @@ def self_test():
     t("ZERO progress strings -> VOID (positive control failed), never PASS", "VOID", pz["verdict"])
     t("ZERO progress strings -> cause is the control, and the text refuses to say 'none seen'", True,
       pz["cause"] == "control" and "UNREADABLE" in pz["why"] and "POSITIVE CONTROL FAILED" in pz["why"])
-    t("ZERO progress strings -> exit 2, never 0", 2, rc_zp)
+    t("ZERO progress strings -> the progress line is VOID but the exit code is the drift arms' (0)", 0, rc_zp)
+    t("ZERO progress strings -> VOID is still printed on its own line", True, "progress" in render(rep_zp) and "VOID" in render(rep_zp).split("progress", 1)[1])
     t("ZERO progress strings does not print a sequence or a ceiling flag", False, "ceiling (N==M)" in render(rep_zp))
     t("the other arms still read normally beside a VOID progress line", ["PASS", "PASS", "MEASURED", "PASS"],
       [a["verdict"] for a in rep_zp["arms"]])
 
     rep_v, rc_v = an(reqs_p, samples_p, [], "", version="1.0.0")
-    t("version 1.0.0 -> VOID-by-version, exit 2", ("VOID", "version", 2), (prog(rep_v)["verdict"], prog(rep_v)["cause"], rc_v))
+    t("version 1.0.0 -> VOID-by-version on its line, exit stays the drift arms' (0)", ("VOID", "version", 0), (prog(rep_v)["verdict"], prog(rep_v)["cause"], rc_v))
     t("version 1.0.0 -> says it is neither a finding nor an absence, with the byte evidence", True,
-      "neither a finding nor an absence" in prog(rep_v)["why"] and "6894" in prog(rep_v)["why"] and "10041" in prog(rep_v)["why"])
+      "neither a finding nor an absence" in prog(rep_v)["why"] and "6895" in prog(rep_v)["why"] and "10042" in prog(rep_v)["why"])
     t("version 1.0.1 is below the bound", "VOID", prog(an(reqs_p, samples_p, [], "", version="1.0.1")[0])["verdict"])
     t("version 1.1.0 is AT the bound and MUST PROCEED (a false VOID discards a real reading)", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.1.0")[0])["verdict"])
     t("version 1.2.0 is AT the bound and is read", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.2.0")[0])["verdict"])
     t("version 1.10.0 is compared numerically, not as a string", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.10.0")[0])["verdict"])
     t("an unproven (None) version is VOID", "VOID", prog(an(reqs_p, samples_p, [], "", version=None)[0])["verdict"])
     t("an unparseable version is VOID", "VOID", prog(an(reqs_p, samples_p, [], "", version="latest")[0])["verdict"])
+    t("a progress FINDING still turns an otherwise clean run red (exit 1)", 1, an(reqs_c, samples_c, [], "")[1])
     t("version VOID outranks a would-be FINDING (1.0.0 + a 5-of-5 fixture is VOID, not FINDING)", "VOID",
       prog(an(reqs_c, samples_c, [], "", version="1.0.0")[0])["verdict"])
 
@@ -861,7 +868,7 @@ def main(argv):
                 ctl = None
         rep, rc = an(reqs, samples, events, ctl, bad, version)
         print(render(rep))
-        print({0: "EXIT 0: no VOID and no FINDING", 1: "EXIT 1: FINDING (an arm contradicted its prediction)",
+        print({0: "EXIT 0: no VOID and no FINDING among the drift arms (the progress line is separate: read its status above)", 1: "EXIT 1: FINDING (an arm, or the progress sequence, contradicted its prediction)",
                2: "EXIT 2: VOID (something was NOT measured; this is not a pass)"}[rc])
         return rc
     print(__doc__, file=sys.stderr)

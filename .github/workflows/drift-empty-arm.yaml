@@ -25,7 +25,8 @@ name: drift-empty-arm
 # PROGRESS LINE (subject-a): the `drift check N of M` Ready messages are sampled and reported as an
 # ordered sequence. Upstream's code-derived, UNMEASURED prediction is 1,2,3,4 then the no-ceiling
 # form; a `5 of 5` is a FINDING against that reading. Zero strings at all is VOID (positive control),
-# and a version below 1.1.0 (where the text first appears) is VOID-by-version.
+# and a version below 1.1.0 (where the text first appears) is VOID-by-version. It is a SECOND,
+# independent question: it turns the job red only as a FINDING, never as a VOID.
 #
 # VERDICTS: PASS / FINDING / MEASURED / VOID, never conflated. VOID means nothing was
 # measured and is never zero writes: no stand-in request at all, a window shorter than two
@@ -311,7 +312,7 @@ jobs:
             echo "::notice::controller log UNREAD, so the credential canary did not run (not a clean canary)"
           fi
           case "$rc" in
-            0) echo "::notice::every arm PASS or MEASURED at oasgen $OASGEN_VERSION. subject-b is a report: read its line, not just the colour." ;;
+            0) echo "::notice::every arm PASS or MEASURED at oasgen $OASGEN_VERSION. subject-b is a report: read its line, not just the colour. The progress line is a separate question and may be VOID or MEASURED without failing the run: read it too." ;;
             1) echo "::error::FINDING -- an arm contradicted its prediction. Read the table." ;;
             2) echo "::error::VOID -- something was NOT measured. This is not a pass and not zero writes." ;;
             5) ;;
