@@ -155,6 +155,38 @@ describe() {
     <<<"$1" 2>/dev/null || printf 'unreadable'
 }
 
+# annotations <json> -> ONE line read off metadata.annotations, never off a
+# condition message. A message that NAMES krateo.io/external-create-pending (the
+# recovery instruction) is not the annotation; only has() on the map is.
+# Printed separately, so none of these can be confused with another:
+#   map=missing  no `annotations` key on metadata
+#   map=null     the key is there but null
+#   map=empty    {}
+#   map=present  at least one key
+#   map=odd      not an object
+#   marker=true  has("krateo.io/external-create-pending"), whatever its value
+#   value=       the marker's value as JSON ("" is present-and-empty, not absent)
+#   keys=        EVERY annotation key, so a differently named marker is visible
+#   similar=     keys matching create-pending, other than the marker itself
+annotations() {
+  local out
+  out=$(jq -r '
+    def m: "krateo.io/external-create-pending";
+    if (type != "object") or ((.metadata|type) != "object") then "unreadable"
+    else .metadata as $md
+      | ($md.annotations) as $a
+      | (if ($md|has("annotations")|not) then "missing"
+         elif ($a|type) == "null" then "null"
+         elif ($a|type) != "object" then "odd"
+         elif ($a|length) == 0 then "empty"
+         else "present" end) as $state
+      | (if $state == "present" then $a else {} end) as $o
+      | "annotation marker=\($o|has(m))  map=\($state)  value=\(if ($o|has(m)) then ($o[m]|tojson) else "-" end)  keys=\($o|keys|tojson)  similar=\([$o|keys[]|select(test("create-pending") and . != m)]|tojson)"
+    end' <<<"$1" 2>/dev/null) || out=""
+  [ -n "$out" ] || out=unreadable
+  printf '%s' "$out"
+}
+
 # verdict <token>... -> "<rc> <labels>". Findings are separate: a stray 0 is not
 # a stamped generation is not an odd value.
 verdict() {
@@ -237,6 +269,43 @@ self_test() {
   t "describe: a literal 0 reports has=true value=0" \
     'has(observedGeneration)=true  control has(conditions)=true  Ready=False  value=0' \
     "$(describe "{\"status\":{$C,\"observedGeneration\":0}}")"
+
+  # THE ANNOTATION READ. Presence of krateo.io/external-create-pending, read off
+  # metadata.annotations with has(). Each state must be told apart from the others.
+  local M=krateo.io/external-create-pending
+  t "annotation: marker present" \
+    'annotation marker=true  map=present  value="2026-01-01T00:00:00Z"  keys=["krateo.io/external-create-pending"]  similar=[]' \
+    "$(annotations "{\"metadata\":{\"annotations\":{\"$M\":\"2026-01-01T00:00:00Z\"}}}")"
+  t "annotation: marker absent, other annotations present" \
+    'annotation marker=false  map=present  value=-  keys=["a/b","c/d"]  similar=[]' \
+    "$(annotations '{"metadata":{"annotations":{"a/b":"1","c/d":"2"}}}')"
+  t "annotation: annotations key missing entirely" \
+    'annotation marker=false  map=missing  value=-  keys=[]  similar=[]' \
+    "$(annotations '{"metadata":{"name":"x"}}')"
+  t "annotation: annotations is an empty map" \
+    'annotation marker=false  map=empty  value=-  keys=[]  similar=[]' \
+    "$(annotations '{"metadata":{"annotations":{}}}')"
+  t "annotation: annotations is null" \
+    'annotation marker=false  map=null  value=-  keys=[]  similar=[]' \
+    "$(annotations '{"metadata":{"annotations":null}}')"
+  t "annotation: marker present with an EMPTY-STRING value is still present" \
+    'annotation marker=true  map=present  value=""  keys=["krateo.io/external-create-pending"]  similar=[]' \
+    "$(annotations "{\"metadata\":{\"annotations\":{\"$M\":\"\"}}}")"
+  t "annotation: a differently named create-pending key is listed, marker false" \
+    'annotation marker=false  map=present  value=-  keys=["krateo.io/create-pending-v2"]  similar=["krateo.io/create-pending-v2"]' \
+    "$(annotations '{"metadata":{"annotations":{"krateo.io/create-pending-v2":"x"}}}')"
+  t "annotation: marker and a similar key together" \
+    'annotation marker=true  map=present  value="x"  keys=["krateo.io/external-create-pending","other.io/create-pending"]  similar=["other.io/create-pending"]' \
+    "$(annotations "{\"metadata\":{\"annotations\":{\"$M\":\"x\",\"other.io/create-pending\":\"y\"}}}")"
+  # The reason this arm exists: a condition MESSAGE that names the key is not the key.
+  t "annotation: a message naming the marker is NOT the marker" \
+    'annotation marker=false  map=missing  value=-  keys=[]  similar=[]' \
+    "$(annotations "{\"metadata\":{\"name\":\"x\"},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"message\":\"remove the annotation $M to retry\"}]}}")"
+  t "annotation: empty input is unreadable, not marker=false" unreadable "$(annotations '')"
+  t "annotation: non-JSON is unreadable" unreadable "$(annotations 'Error from server (NotFound)')"
+  t "annotation: JSON null is unreadable" unreadable "$(annotations 'null')"
+  t "annotation: the classifier is untouched by annotations" ABSENT \
+    "$(classify "{\"metadata\":{\"annotations\":{\"$M\":\"x\"}},\"status\":{$C}}")"
 
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
@@ -357,6 +426,12 @@ while IFS= read -r k; do
   [ "${UID0[$k]}" = "$u1" ] && [ "$u1" != none ] || { t1=UNREADABLE; t0=UNREADABLE; echo "  (uid changed or unreadable for $k: the CR was re-created or lost)" >&2; }
   tokens+=("$t0" "$t1")
   printf '  %-20s %-12s %-12s %s\n' "$k/$n" "$t0" "$t1" "$(describe "$j1")"
+done < <(kinds)
+
+say "annotations at t1, read off metadata.annotations (not off any condition message)"
+while IFS= read -r k; do
+  n=$(cr_name "$k")
+  printf '  %-34s %s\n' "$k/$n" "$(annotations "$(K -n "$NS" get "${k,,}.${GROUP}" "$n" -o json 2>/dev/null || true)")"
 done < <(kinds)
 
 say "full spec and status at t1, as read"
