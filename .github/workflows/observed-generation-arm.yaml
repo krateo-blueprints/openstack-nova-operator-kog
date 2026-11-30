@@ -48,6 +48,11 @@ on:
         description: "createOutcomeUnresolvedAfter to deliver via rdc.env.REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER (e.g. 60s, which fires inside the default 300s window). Empty leaves it unset (the 900s default; then use window >= 1300). The run is VOID unless the controllers' Starting line reads the value back: a typo'd key or bad value silently yields 900s."
         required: false
         default: ""
+      debug:
+        description: "Enable the generated controllers' debug logging (rdc.env.REST_CONTROLLER_DEBUG=true) so the existence-check lines, which are Debug level, can appear at all. DEFAULT OFF. Safe ONLY because this arm's token is the literal `placeholder` against https://nova.invalid: the probe REFUSES (VOID, before anything is created) unless the token Secret is absent or exactly that, reads the debug flag back from Starting., and exits 5 if the literal `placeholder` appears in any captured log line."
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -69,6 +74,9 @@ jobs:
       # Passed to the probe too, which READS the bound back from `Starting.` and
       # goes VOID on a mismatch; helm accepting the value proves nothing.
       PROBE_REQUESTED_BOUND: ${{ inputs.unresolved_after }}
+      # Likewise READ BACK from Starting.'s `debug` key; helm accepting it proves nothing
+      # (rdc.env is free-form and a typo'd key is silent).
+      PROBE_REQUESTED_DEBUG: ${{ inputs.debug && 'true' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
@@ -106,6 +114,10 @@ jobs:
           if [ -n "$PROBE_REQUESTED_BOUND" ]; then
             bound_args=(--set-string "rdc.env.REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER=$PROBE_REQUESTED_BOUND")
             echo "REQUESTED bound: $PROBE_REQUESTED_BOUND (unverified until the probe reads it back from Starting.)"
+          fi
+          if [ "$PROBE_REQUESTED_DEBUG" = true ]; then
+            bound_args+=(--set-string "rdc.env.REST_CONTROLLER_DEBUG=true")
+            echo "REQUESTED debug: true (unverified until the probe reads debug back from Starting.)"
           fi
           helm upgrade --install oasgen-provider \
             oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
@@ -147,6 +159,7 @@ jobs:
             1) echo "::error::FINDING -- observedGeneration is PRESENT on a CR that never converged. LITERAL-ZERO and STAMPED are different defects; read the table." ;;
             3) echo "::error::VOID -- a control or precondition failed, so nothing was measured. That is not a pass." ;;
             4) echo "::error::FINDING -- oasgen 1.4.0 CreateOutcomeUnresolved escalation: a duplicate, an unmarked CR escalating, a log/event mismatch, or not fired past the bound. observedGeneration itself was NOT a finding (that is exit 1). Read the escalation table." ;;
+            5) echo "::error::CREDENTIAL FINDING -- debug was ON and the token literal appeared in a provider log line. Debug logging prints credential material at this version. Do not enable it against a real token." ;;
             124) echo "::error::VOID -- the probe hit its time budget, so nothing was concluded. This is NOT 'the reason did not fire'."; rc=3 ;;
             *) echo "::error::unexpected exit $rc" ;;
           esac
