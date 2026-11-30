@@ -22,6 +22,11 @@ name: drift-empty-arm
 # (ComputeServerGroup, NO update verb: drift is detectable and nothing can fix it; subject-b
 # is a MEASUREMENT of what the controller then does, not a pass/fail).
 #
+# PROGRESS LINE (subject-a): the `drift check N of M` Ready messages are sampled and reported as an
+# ordered sequence. Upstream's code-derived, UNMEASURED prediction is 1,2,3,4 then the no-ceiling
+# form; a `5 of 5` is a FINDING against that reading. Zero strings at all is VOID (positive control),
+# and a version below 1.1.0 (where the text first appears) is VOID-by-version.
+#
 # VERDICTS: PASS / FINDING / MEASURED / VOID, never conflated. VOID means nothing was
 # measured and is never zero writes: no stand-in request at all, a window shorter than two
 # resyncs, an arm the controller never reached, unreadable samples.
@@ -107,6 +112,10 @@ jobs:
             [ "$got" = "$rel-$OASGEN_VERSION" ] || { echo "::error::$rel is '$got', expected '$rel-$OASGEN_VERSION'"; exit 1; }
           done
           echo "OASGEN-VERSION-PROVEN: oasgen-provider-$OASGEN_VERSION"
+          # Handed to the analysis ONLY after the proof above: the progress-string gate (VOID below
+          # 1.1.0) reads the version helm reported, never the dispatch input on trust.
+          mkdir -p "$OUT"
+          printf '%s\n' "${got#oasgen-provider-}" > "$OUT/proven-oasgen-version"
 
       # BEFORE ANYTHING IS CREATED. Absent, or exactly the literal `placeholder`; else VOID.
       - name: Credential gate (token Secret absent or exactly the placeholder, else VOID)
@@ -289,6 +298,8 @@ jobs:
           args=(--mock-log "$OUT/mock.log" --samples "$OUT/samples.jsonl")
           [ -e "$OUT/events.json" ] && args+=(--events "$OUT/events.json")
           [ -e "$OUT/ctl.log" ] && args+=(--ctl-log "$OUT/ctl.log")
+          # No proven-version file means the proof step did not run: the progress line is then VOID.
+          [ -s "$OUT/proven-oasgen-version" ] && args+=(--oasgen-version "$(cat "$OUT/proven-oasgen-version")")
           rc=0
           python3 hack/drift-empty-arm.py analyse "${args[@]}" > "$OUT/verdict.txt" || rc=$?
           cat "$OUT/verdict.txt"

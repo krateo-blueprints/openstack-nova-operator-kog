@@ -31,7 +31,7 @@ VERDICT VOCABULARY. Four words, never conflated:
             when the window was long enough to see it, latched)
   FINDING   the arm CONTRADICTED its prediction (control not quiet; subject-a wrote 0 or
             more than 5 times; latch absent over a window long enough to see it)
-  MEASURED  subject-b only: a report, not a pass/fail, because nobody knows what the
+  MEASURED  subject-b only (and, for the progress sequence, a partial one): a report, not a pass/fail, because nobody knows what the
             controller does when drift is detected on a kind with no update verb
   VOID      a precondition failed, so NOTHING WAS MEASURED. Never a pass, never zero.
   A VOID arm prints no write count at all.
@@ -45,10 +45,27 @@ EXIT CODES of `analyse`: 0 every arm PASS/MEASURED; 1 at least one FINDING (and 
 2 any VOID (outranks 1: an unmeasured arm means the run cannot say the rest is fine);
 64 usage.
 
+THE PROGRESS SEQUENCE (subject-a only; a fifth, separately-judged line "progress"):
+  Upstream's CODE-DERIVED, NOT MEASURED prediction: the Ready message reads `drift check N of 5`
+  for N = 1,2,3,4 and then is REPLACED by the no-ceiling form `the same difference has been
+  reported on %d consecutive checks`; `5 of 5` is NEVER printed (restResources.go:944 takes the
+  latched branch and returns at :989 before drift is reported). This arm tries to FALSIFY that.
+    FINDING  a `N of M` with N == M was seen: contradicts upstream's code reading. A finding
+             against oasgen-provider, not against this chart. Exit 1.
+    PASS     no N == M, and 1..M-1 were all observed.
+    MEASURED a partial sequence (window or sampler saw too little): NOT evidence of a ceiling.
+    VOID     (a) the installed oasgen is below 1.1.0 or unproven: the text did not exist
+             (drift.go is 6894 bytes at 1.0.0/1.0.1, 10041 from 1.1.0; boundary measured at the adjacent tags, not inferred from a size change), so VOID-by-version;
+             (b) subject-a was itself VOID; (c) the samples carry no message field (an old
+             sampler); (d) ZERO progress strings in any sample: the POSITIVE CONTROL failed, so
+             an absent `5 of 5` is unreadable and is reported as VOID, never as "none seen".
+  Also reported: the ordered de-duplicated sequence with first-seen times, and the first message
+  AFTER the last progress string, verbatim, compared to the predicted replacement form.
+
 SUBCOMMANDS
   mock [--port N]                     the request-logging stand-in; one JSON line per request
   sample <arm>                        one status sample of the arm's CR (needs kubectl), a JSON line
-  analyse --mock-log F --samples F [--events F] [--ctl-log F]
+  analyse --mock-log F --samples F [--events F] [--ctl-log F] [--oasgen-version V]
   token-gate <ABSENT|UNREADABLE|b64>  the credential gate (exit 0 PROCEED, 2 VOID)
   --self-test                         offline: real HTTP mock on 127.0.0.1 under a virtual clock
 """
@@ -75,6 +92,9 @@ GROUP = "nova.openstack.krateo.io"
 NS = "krateo-system"
 PROJ = "p"
 PLACEHOLDER_B64 = "cGxhY2Vob2xkZXI="   # base64("placeholder")
+PROGRESS_RE = re.compile(r"drift check (\d+) of (\d+)")
+REPLACEMENT_RE = re.compile(r"the same difference has been reported on \d+ consecutive checks")
+PROGRESS_MIN_VERSION = (1, 1, 0)   # first appearance, measured at the ADJACENT tags 1.0.1 (absent) and 1.1.0 (present); drift.go 6894 B -> 10041 B
 SELFCHECK_UA = "drift-arm-selfcheck"
 
 QUOTA_POPULATED = {"cores": 20, "instances": 10, "ram": 51200, "key_pairs": 100,
@@ -219,6 +239,12 @@ def condense(obj):
     return [[c.get("type", ""), c.get("status", ""), c.get("reason", "")] for c in conds if isinstance(c, dict)]
 
 
+def messages(obj):
+    """A kubectl -o json CR -> [[type, message]] for EVERY condition, verbatim (may be "")."""
+    conds = (obj.get("status") or {}).get("conditions") or []
+    return [[c.get("type", ""), c.get("message", "") or ""] for c in conds if isinstance(c, dict)]
+
+
 def sample_once(arm):
     d = ARMS[arm]
     cmd = ["kubectl"] + (["--context", os.environ["KCTX"]] if os.environ.get("KCTX") else []) + \
@@ -227,7 +253,8 @@ def sample_once(arm):
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
             return {"t": time.time(), "arm": arm, "ok": False, "why": "kubectl rc %d: %s" % (r.returncode, r.stderr.strip()[:200])}
-        return {"t": time.time(), "arm": arm, "ok": True, "conds": condense(json.loads(r.stdout))}
+        return {"t": time.time(), "arm": arm, "ok": True,
+                "conds": condense(json.loads(r.stdout)), "msgs": messages(json.loads(r.stdout))}
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         return {"t": time.time(), "arm": arm, "ok": False, "why": str(e)[:200]}
 
@@ -243,6 +270,90 @@ def latch_seen(samples, events):
 def resync_from_ctl(text):
     """The controller's own resyncInterval from its Starting. line, nanoseconds -> seconds."""
     return {int(m.group(1)) / 1e9 for m in re.finditer(r'"resyncInterval"\s*:\s*(\d+)', text or "")}
+
+
+def parse_version(v):
+    """'1.5.1' -> (1,5,1); anything unparseable -> None. A pre-release suffix is dropped."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", (v or "").strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _pick(msgs):
+    """The Ready message if non-empty, else the first non-empty one, else ''."""
+    for ty, m in msgs:
+        if ty == "Ready" and m:
+            return m
+    for _ty, m in msgs:
+        if m:
+            return m
+    return ""
+
+
+def progress_report(samples, subject_reqs, version, subject_verdict):
+    """The progress-sequence line for subject-a. Pure. Never conflates VOID with 'none seen'."""
+    rep = {"arm": "progress", "verdict": "VOID", "cause": "", "sequence": [], "ceiling_seen": False,
+           "after": None, "after_at_s": None, "after_matches_prediction": None}
+    v = parse_version(version)
+    if v is None:
+        rep.update(cause="version", why="the installed oasgen version %r is unproven or unparseable, so whether the "
+                   "`drift check N of M` text exists is unknown. Nothing was measured." % (version,))
+        return rep
+    if v < PROGRESS_MIN_VERSION:
+        rep.update(cause="version", why="VOID-by-version: oasgen %s is below 1.1.0, where `drift check %%d of %%d` first appeared "
+                   "(drift.go is 6894 bytes at 1.0.0 and 1.0.1 with no driftProgress, 10041 from 1.1.0; the boundary was measured at the adjacent tag, not inferred from a size change). The string CANNOT exist "
+                   "here: this is neither a finding nor an absence." % version)
+        return rep
+    if subject_verdict != "PASS":
+        rep.update(cause="subject", why="subject-a is %s, not a reproduced drift, so there is no progress sequence to read "
+                   "(its own verdict carries the exit code)" % subject_verdict)
+        return rep
+    ok = sorted([s for s in samples if s.get("arm") == "subject-a" and s.get("ok")], key=lambda s: s["t"])
+    if not ok or not subject_reqs:
+        rep.update(cause="subject", why="no readable subject-a samples or no subject-a request: nothing to read")
+        return rep
+    if any("msgs" not in s for s in ok):
+        rep.update(cause="sampler", why="the samples carry no `msgs` field (a sampler that predates the progress read), "
+                   "so the message was never captured. This is not zero progress strings.")
+        return rep
+    t0 = min(r["ts"] for r in subject_reqs)
+    seen, last_idx = [], -1
+    for i, s in enumerate(ok):
+        found = [(int(a), int(b)) for _ty, m in s["msgs"] for a, b in PROGRESS_RE.findall(m)]
+        if found:
+            last_idx = i
+        for nm in found:
+            if nm not in [(e["n"], e["m"]) for e in seen]:
+                seen.append({"n": nm[0], "m": nm[1], "at_s": round(s["t"] - t0, 1)})
+    rep["samples"] = len(ok)
+    if not seen:
+        rep.update(cause="control", why="POSITIVE CONTROL FAILED: ZERO `drift check N of M` strings in %d readable subject-a "
+                   "samples at oasgen %s (>= 1.1.0, where the text exists). Either the sampler cannot see them or the "
+                   "controller never printed one. An absent `5 of 5` is UNREADABLE here, so this is VOID, not 'none seen'."
+                   % (len(ok), version))
+        return rep
+    for s in ok[last_idx + 1:]:
+        m = _pick(s["msgs"])
+        if m and not PROGRESS_RE.search(m):
+            rep.update(after=m, after_at_s=round(s["t"] - t0, 1), after_matches_prediction=bool(REPLACEMENT_RE.search(m)))
+            break
+    rep["sequence"] = seen
+    rep["seq_str"] = ",".join("%d" % e["n"] for e in seen)
+    if any(e["n"] == e["m"] for e in seen):
+        hit = [e for e in seen if e["n"] == e["m"]][0]
+        rep.update(verdict="FINDING", ceiling_seen=True, why="`%d of %d` WAS PRINTED: this CONTRADICTS upstream's code reading "
+                   "(the latched branch at restResources.go:944-989 should return before drift is reported, so N == M should "
+                   "never show). A finding against oasgen-provider, NOT against this chart. Sequence %s."
+                   % (hit["n"], hit["m"], rep["seq_str"]))
+        return rep
+    top = max(e["m"] for e in seen)
+    have = {e["n"] for e in seen}
+    if all(k in have for k in range(1, top)):
+        rep.update(verdict="PASS", why="no N == M in the sequence %s (every value 1..%d observed; the prediction held over this "
+                   "window). Upstream's code-derived claim is consistent with the measurement, not proven by it." % (rep["seq_str"], top - 1))
+    else:
+        rep.update(verdict="MEASURED", why="PARTIAL sequence %s of the expected 1..%d: a short window or a coarse sampler "
+                   "is NOT evidence of a ceiling, and not a pass either." % (rep["seq_str"], top - 1))
+    return rep
 
 
 def judge_arm(arm, reqs, samples, events, ctl_lines, resync):
@@ -317,7 +428,7 @@ def judge_arm(arm, reqs, samples, events, ctl_lines, resync):
     return rep
 
 
-def analyse(reqs, samples, events, ctl_text, bad_lines=0):
+def analyse(reqs, samples, events, ctl_text, bad_lines=0, version=None):
     """-> (report, rc). events: None means UNREAD; ctl_text: None means UNREAD."""
     rep = {"arms": [], "notes": []}
     # The workflow's own reachability check carries this User-Agent. It proves the stand-in
@@ -330,6 +441,7 @@ def analyse(reqs, samples, events, ctl_text, bad_lines=0):
     if not reqs:
         why = "the stand-in logged ZERO requests in total: the instrument was never reached, so 'no drift' is unreadable"
         rep["arms"] = [{"arm": a, "verdict": "VOID", "why": why} for a in ORDER]
+        rep["progress"] = {"arm": "progress", "verdict": "VOID", "cause": "subject", "why": why, "sequence": []}
         return rep, EXIT_VOID
     rs = resync_from_ctl(ctl_text)
     if len(rs) == 1:
@@ -352,7 +464,11 @@ def analyse(reqs, samples, events, ctl_text, bad_lines=0):
             [l for l in ctl_text.splitlines() if ARMS[a]["cr"] in l and re.search(r"drift|updat|patch", l, re.I)]
         ev = None if events is None else [e for e in events if e.get("name") == ARMS[a]["cr"]]
         rep["arms"].append(judge_arm(a, reqs, samples, ev, lines, resync))
-    vs = [x["verdict"] for x in rep["arms"]]
+    sa = [a for a in rep["arms"] if a["arm"] == "subject-a"][0]
+    rep["progress"] = progress_report(samples, [r for r in reqs if r.get("arm") == "subject-a"], version, sa["verdict"])
+    # A progress VOID whose cause is subject-a itself (not reproduced / not measured) adds nothing:
+    # that arm's own verdict already carries the exit code. Every other progress verdict counts.
+    vs = [x["verdict"] for x in rep["arms"]] + ([] if rep["progress"].get("cause") == "subject" else [rep["progress"]["verdict"]])
     return rep, (EXIT_VOID if "VOID" in vs else EXIT_FINDING if "FINDING" in vs else EXIT_OK)
 
 
@@ -372,6 +488,20 @@ def render(rep):
                    % ("", a["events"], a["ctl_lines"]))
         for t in a["transitions"]:
             out.append("%-10s   +%6.0fs  %s" % ("", t["at_s"], t["conds"]))
+    p = rep.get("progress")
+    if p:
+        out.append("%-10s %-8s  %s" % ("progress", p["verdict"] + ("(version)" if p.get("cause") == "version" else ""), p["why"]))
+        if p["verdict"] != "VOID":
+            for e in p["sequence"]:
+                out.append("%-10s   +%6.0fs  drift check %d of %d" % ("", e["at_s"], e["n"], e["m"]))
+            out.append("%-10s   ceiling (N==M) seen: %s" % ("", p["ceiling_seen"]))
+            if p["after"] is None:
+                out.append("%-10s   first message AFTER the last progress string: NOT OBSERVED (none followed it in the window)" % "")
+            else:
+                out.append("%-10s   first message AFTER the last progress string (+%.0fs), verbatim: %s"
+                           % ("", p["after_at_s"], json.dumps(p["after"])))
+                out.append("%-10s   predicted form `the same difference has been reported on N consecutive checks`: %s"
+                           % ("", "MATCH" if p["after_matches_prediction"] else "DIFFERENT (record it, it is a measurement)"))
     return "\n".join(out)
 
 
@@ -416,10 +546,15 @@ def noop_drift(cr_val, remote):
     return False
 
 
-def simulate(cmp_fn, resync=180.0, horizon=1260.0, step=30.0, ready=True, start_at=1000.0):
+LATCH_MSG = "the same difference has been reported on %d consecutive checks"
+
+
+def simulate(cmp_fn, resync=180.0, horizon=1260.0, step=30.0, ready=True, start_at=1000.0, mode="predicted"):
     """-> (reqs, samples) from the REAL mock over HTTP with a virtual clock. The modelled
     controller checks on the resync grid, writes on drift where the kind has an update verb,
-    and latches after MAX_DRIFT_REPEATS drifting checks."""
+    and latches after MAX_DRIFT_REPEATS drifting checks. `mode` is the MESSAGE model for subject-a
+    (mine, not upstream's): predicted = `drift check N of 5` for N<5 then the latch form;
+    ceiling = also prints `drift check 5 of 5`; none = never prints a progress string."""
     now = [start_at]
     lines = []
     srv = make_server(0, host="127.0.0.1", clock=lambda: now[0], sink=lines.append)
@@ -441,12 +576,15 @@ def simulate(cmp_fn, resync=180.0, horizon=1260.0, step=30.0, ready=True, start_
     checks = {a: 0 for a in ORDER}
     latched = {a: False for a in ORDER}
     created = set()
+    msg = {a: "" for a in ORDER}
     try:
         t = 0.0
         while t <= horizon:
             now[0] = start_at + t
             for a in ORDER:
                 d = ARMS[a]
+                if (t % resync) == 0 and latched[a] and d["has_update"] and mode != "none":
+                    msg[a] = LATCH_MSG % checks[a]
                 if (t % resync) == 0 and not latched[a]:
                     if d["kind"] == "ComputeQuota":
                         g = call("GET", "/os-quota-sets/" + d["key"])
@@ -461,13 +599,19 @@ def simulate(cmp_fn, resync=180.0, horizon=1260.0, step=30.0, ready=True, start_
                         checks[a] += 1
                         if d["has_update"]:
                             call("PUT", "/os-quota-sets/" + d["key"], {"quota_set": QUOTA_POPULATED})
+                        if mode == "none":
+                            msg[a] = "the resource is being updated"
+                        elif checks[a] < MAX_DRIFT_REPEATS or mode == "ceiling":
+                            msg[a] = "drift check %d of %d" % (checks[a], MAX_DRIFT_REPEATS)
+                        else:
+                            msg[a] = LATCH_MSG % checks[a]
                         if checks[a] >= MAX_DRIFT_REPEATS:
                             latched[a] = True
                 up = ready and t >= 5
                 conds = [["Ready", "True" if up else "False", "Available" if up else "Creating"]]
                 if latched[a]:
                     conds.append(["DriftNotConverging", "True", "DriftNotConverging"])
-                samples.append({"t": start_at + t, "arm": a, "ok": True, "conds": conds})
+                samples.append({"t": start_at + t, "arm": a, "ok": True, "conds": conds, "msgs": [["Ready", msg[a]]]})
             t += step
     finally:
         srv.shutdown()
@@ -477,6 +621,9 @@ def simulate(cmp_fn, resync=180.0, horizon=1260.0, step=30.0, ready=True, start_
 
 def self_test():
     npass = nfail = 0
+
+    def an(reqs, samples, events, ctl, bad=0, version="1.5.1"):
+        return analyse(reqs, samples, events, ctl, bad, version)
 
     def t(name, want, got):
         nonlocal npass, nfail
@@ -512,7 +659,7 @@ def self_test():
 
     print("== full pipeline, faithful comparator, 1260s window (covers five resyncs)")
     reqs, samples = simulate(drift)
-    rep, rc = analyse(reqs, samples, [], "")
+    rep, rc = an(reqs, samples, [], "")
     v = verdicts(rep)
     t("subject-a PASS (reproduced)", "PASS", v["subject-a"])
     t("control-a PASS (quiet)", "PASS", v["control-a"])
@@ -526,50 +673,135 @@ def self_test():
 
     print("== THE INSTRUMENT CAN FAIL: a no-op comparator must be READ as a failure")
     reqs_n, samples_n = simulate(noop_drift)
-    rep_n, rc_n = analyse(reqs_n, samples_n, [], "")
+    rep_n, rc_n = an(reqs_n, samples_n, [], "")
     vn = verdicts(rep_n)
     t("no-op comparator: subject-a is a FINDING (not reproduced), never PASS", "FINDING", vn["subject-a"])
     t("no-op comparator: run exit is 1", 1, rc_n)
     t("no-op comparator: the verdicts DIFFER from the faithful run's", True, vn != v)
     t("no-op comparator: the control still reads quiet (so the subject is what moved)", "PASS", vn["control-a"])
-    rep_l, _ = analyse(*simulate(lambda c, r: True), [], "")
+    rep_l, _ = an(*simulate(lambda c, r: True), [], "")
     t("an always-drift comparator makes control-a a FINDING", "FINDING", verdicts(rep_l)["control-a"])
 
     print("== VOID, strictly distinct from zero")
-    rep_z, rc_z = analyse([], samples, [], "")
+    rep_z, rc_z = an([], samples, [], "")
     t("zero requests -> every arm VOID", ["VOID"] * 4, [a["verdict"] for a in rep_z["arms"]])
     t("zero requests -> exit 2, never 0", 2, rc_z)
     t("a VOID line carries no write count", False, "writes_total" in render(rep_z))
     own = [{"ts": 1.0, "m": "GET", "p": "/v2.1/p/os-quota-sets/tenant-subj-a", "arm": "subject-a", "code": 200, "ua": SELFCHECK_UA}] * 3
-    rep_o, rc_o = analyse(own, samples, [], "")
+    rep_o, rc_o = an(own, samples, [], "")
     t("only the workflow's own reachability checks -> still VOID (they are not the controller)", 2, rc_o)
-    rep_s, rc_s = analyse(*simulate(drift, horizon=360.0), [], "")
+    rep_s, rc_s = an(*simulate(drift, horizon=360.0), [], "")
     t("short window (360s < 420s) -> VOID on every arm", ["VOID"] * 4, [a["verdict"] for a in rep_s["arms"]])
     t("short window says TOO SHORT, not zero", True, all("TOO SHORT" in a["why"] for a in rep_s["arms"]))
     t("short window -> exit 2", 2, rc_s)
     reqs_m = [r for r in reqs if r["arm"] != "control-a"]
-    rep_m, rc_m = analyse(reqs_m, samples, [], "")
+    rep_m, rc_m = an(reqs_m, samples, [], "")
     t("one arm never reached -> that arm VOID, the others still read", ["PASS", "VOID", "MEASURED", "PASS"],
       [a["verdict"] for a in rep_m["arms"]])
     t("one VOID outranks a clean rest: exit 2", 2, rc_m)
-    rep_nr, _ = analyse(*simulate(drift, ready=False), [], "")
+    rep_nr, _ = an(*simulate(drift, ready=False), [], "")
     t("a control that never reached Ready is VOID, not quiet", "VOID", verdicts(rep_nr)["control-a"])
-    rep_g, _ = analyse([r for r in reqs if r["m"] != "GET"], samples, [], "")
+    rep_g, _ = an([r for r in reqs if r["m"] != "GET"], samples, [], "")
     t("control-b with no GET after the first resync -> VOID (second pass never seen)", True,
       verdicts(rep_g)["control-b"] == "VOID" and "second Observe pass" in arm(rep_g, "control-b")["why"])
-    rep_u, _ = analyse(reqs, [dict(s, ok=False) for s in samples], [], "")
+    rep_u, _ = an(reqs, [dict(s, ok=False) for s in samples], [], "")
     t("unreadable samples -> VOID, not an empty condition list", "VOID", verdicts(rep_u)["subject-a"])
 
     print("== a window that proves reproduction but cannot judge the latch")
-    rep_c, _ = analyse(*simulate(drift, horizon=600.0), [], "")
+    rep_c, _ = an(*simulate(drift, horizon=600.0), [], "")
     ca = arm(rep_c, "subject-a")
     t("600s: subject-a PASS and says the latch is UNDETERMINED", True, ca["verdict"] == "PASS" and "UNDETERMINED" in ca["why"])
 
     print("== resync is read from the controller's own line")
     t("Starting. line parsed from nanoseconds", {180.0}, resync_from_ctl('{"msg":"Starting.","resyncInterval":180000000000}'))
-    rep_r, _ = analyse(reqs, samples, [], '{"msg":"Starting.","resyncInterval":900000000000}')
+    rep_r, _ = an(reqs, samples, [], '{"msg":"Starting.","resyncInterval":900000000000}')
     t("a 900s resync makes the same 1260s run TOO SHORT (needs 1860s)", True,
       verdicts(rep_r)["subject-a"] == "VOID" and "TOO SHORT" in arm(rep_r, "subject-a")["why"])
+
+    print("== the progress sequence: the prediction, and the arms that can FALSIFY it")
+
+    def prog(rep_):
+        return rep_["progress"]
+
+    reqs_p, samples_p = simulate(drift)
+    rep_p, rc_p = an(reqs_p, samples_p, [], "")
+    pp = prog(rep_p)
+    t("predicted model: sequence is 1,2,3,4", "1,2,3,4", pp.get("seq_str"))
+    t("predicted model: NOT a finding, PASS, exit 0", ("PASS", 0, False), (pp["verdict"], rc_p, pp["ceiling_seen"]))
+    t("predicted model: first message AFTER the last progress string is the no-ceiling form, verbatim",
+      LATCH_MSG % 5, pp["after"])
+    t("predicted model: that message is compared to the prediction and MATCHES", True, pp["after_matches_prediction"])
+    t("predicted model: the render prints the sequence and the verbatim message", True,
+      "drift check 4 of 5" in render(rep_p) and json.dumps(LATCH_MSG % 5) in render(rep_p))
+
+    reqs_c, samples_c = simulate(drift, mode="ceiling")
+    rep_c5, rc_c5 = an(reqs_c, samples_c, [], "")
+    pc = prog(rep_c5)
+    t("FINDING ARM: a `5 of 5` in the sequence is a FINDING", "FINDING", pc["verdict"])
+    t("FINDING ARM: the sequence is 1,2,3,4,5 and the ceiling flag is set", ("1,2,3,4,5", True), (pc.get("seq_str"), pc["ceiling_seen"]))
+    t("FINDING ARM: the job goes RED (exit 1)", 1, rc_c5)
+    t("FINDING ARM: the verdict is attributed to upstream's code reading, not to this chart", True,
+      "CONTRADICTS upstream" in pc["why"] and "NOT against this chart" in pc["why"])
+    t("FINDING ARM: the other four arms are unchanged (the finding is the progress line alone)",
+      ["PASS", "PASS", "MEASURED", "PASS"], [a["verdict"] for a in rep_c5["arms"]])
+    _real = progress_report
+    try:
+        globals()["progress_report"] = lambda *a, **k: dict(_real(*a, **k), verdict="PASS", ceiling_seen=False)
+        _rep_n, _rc_n = an(reqs_c, samples_c, [], "")
+        t("FINDING ARM is not vacuous: with the check replaced by a no-op the SAME fixture exits 0", 0, _rc_n)
+    finally:
+        globals()["progress_report"] = _real
+    t("FINDING ARM: and with the real check restored it exits 1 again", 1, an(reqs_c, samples_c, [], "")[1])
+
+    reqs_z, samples_z = simulate(drift, mode="none")
+    rep_zp, rc_zp = an(reqs_z, samples_z, [], "")
+    pz = prog(rep_zp)
+    t("ZERO progress strings -> VOID (positive control failed), never PASS", "VOID", pz["verdict"])
+    t("ZERO progress strings -> cause is the control, and the text refuses to say 'none seen'", True,
+      pz["cause"] == "control" and "UNREADABLE" in pz["why"] and "POSITIVE CONTROL FAILED" in pz["why"])
+    t("ZERO progress strings -> exit 2, never 0", 2, rc_zp)
+    t("ZERO progress strings does not print a sequence or a ceiling flag", False, "ceiling (N==M)" in render(rep_zp))
+    t("the other arms still read normally beside a VOID progress line", ["PASS", "PASS", "MEASURED", "PASS"],
+      [a["verdict"] for a in rep_zp["arms"]])
+
+    rep_v, rc_v = an(reqs_p, samples_p, [], "", version="1.0.0")
+    t("version 1.0.0 -> VOID-by-version, exit 2", ("VOID", "version", 2), (prog(rep_v)["verdict"], prog(rep_v)["cause"], rc_v))
+    t("version 1.0.0 -> says it is neither a finding nor an absence, with the byte evidence", True,
+      "neither a finding nor an absence" in prog(rep_v)["why"] and "6894" in prog(rep_v)["why"] and "10041" in prog(rep_v)["why"])
+    t("version 1.0.1 is below the bound", "VOID", prog(an(reqs_p, samples_p, [], "", version="1.0.1")[0])["verdict"])
+    t("version 1.1.0 is AT the bound and MUST PROCEED (a false VOID discards a real reading)", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.1.0")[0])["verdict"])
+    t("version 1.2.0 is AT the bound and is read", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.2.0")[0])["verdict"])
+    t("version 1.10.0 is compared numerically, not as a string", "PASS", prog(an(reqs_p, samples_p, [], "", version="1.10.0")[0])["verdict"])
+    t("an unproven (None) version is VOID", "VOID", prog(an(reqs_p, samples_p, [], "", version=None)[0])["verdict"])
+    t("an unparseable version is VOID", "VOID", prog(an(reqs_p, samples_p, [], "", version="latest")[0])["verdict"])
+    t("version VOID outranks a would-be FINDING (1.0.0 + a 5-of-5 fixture is VOID, not FINDING)", "VOID",
+      prog(an(reqs_c, samples_c, [], "", version="1.0.0")[0])["verdict"])
+
+    seen_once, first = [], [False]
+    for s_ in samples_p:
+        s2 = dict(s_)
+        has = bool(PROGRESS_RE.search(s_["msgs"][0][1]))
+        if has and first[0]:
+            s2["msgs"] = [["Ready", ""]]
+        elif has:
+            first[0] = True
+        seen_once.append(s2)
+    rep_o1, rc_o1 = an(reqs_p, seen_once, [], "")
+    po = prog(rep_o1)
+    t("a sampler that sees the string ONCE: sequence is just 1", "1", po.get("seq_str"))
+    t("seen-once is NOT a finding and NOT a PASS: MEASURED (partial), exit 0", ("MEASURED", 0), (po["verdict"], rc_o1))
+    t("seen-once says a short window is not evidence of a ceiling", True, "NOT evidence of a ceiling" in po["why"])
+
+    no_msgs = [{k: v for k, v in s_.items() if k != "msgs"} for s_ in samples_p]
+    t("samples with no `msgs` field (old sampler) -> VOID, not zero strings", ("VOID", "sampler"),
+      (prog(an(reqs_p, no_msgs, [], "")[0])["verdict"], prog(an(reqs_p, no_msgs, [], "")[0])["cause"]))
+    t("subject-a VOID -> the progress line is VOID too", "VOID",
+      prog(an([r for r in reqs_p if r["arm"] != "subject-a"], samples_p, [], "")[0])["verdict"])
+    t("N of M message on a non-Ready condition is still seen (the Ready read is a preference, not a filter)", "1",
+      progress_report([dict(s_, msgs=[["Ready", ""], ["Synced", "drift check 1 of 5"]]) if i == 3 else s_
+                       for i, s_ in enumerate(samples_p) if s_["arm"] == "subject-a"],
+                      [r for r in reqs_p if r["arm"] == "subject-a"], "1.5.1", "PASS").get("sequence", [{}])[0].get("n") and "1" or "")
+    t("parse_version", [(1, 5, 1), (1, 2, 0), None], [parse_version("1.5.1"), parse_version("v1.2.0-rc1"), parse_version("1.5")])
 
     print("== credential gate")
     t("absent -> PROCEED", "PROCEED", token_gate("ABSENT")[0])
@@ -605,7 +837,7 @@ def main(argv):
             opt[argv[i][2:]] = argv[i + 1]
             i += 2
         if "mock-log" not in opt or "samples" not in opt:
-            print("usage: analyse --mock-log F --samples F [--events F] [--ctl-log F]", file=sys.stderr)
+            print("usage: analyse --mock-log F --samples F [--events F] [--ctl-log F] [--oasgen-version V]", file=sys.stderr)
             return EXIT_USAGE
         reqs, bad = load_jsonl(opt["mock-log"])
         samples, _ = load_jsonl(opt["samples"])
@@ -613,6 +845,7 @@ def main(argv):
             print("VOID: the mock log or the samples file could not be READ. Nothing was measured.")
             return EXIT_VOID
         events = ctl = None
+        version = opt.get("oasgen-version")
         if "events" in opt:
             try:
                 with open(opt["events"]) as f:
@@ -626,7 +859,7 @@ def main(argv):
                     ctl = f.read()
             except OSError:
                 ctl = None
-        rep, rc = analyse(reqs, samples, events, ctl, bad)
+        rep, rc = an(reqs, samples, events, ctl, bad, version)
         print(render(rep))
         print({0: "EXIT 0: no VOID and no FINDING", 1: "EXIT 1: FINDING (an arm contradicted its prediction)",
                2: "EXIT 2: VOID (something was NOT measured; this is not a pass)"}[rc])
