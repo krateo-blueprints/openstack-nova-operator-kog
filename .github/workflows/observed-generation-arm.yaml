@@ -9,6 +9,10 @@ name: observed-generation-arm
 # and nothing may stamp it. A stamped generation falsifies the convergence gate on
 # the main Observe path, which has no mutation coverage upstream.
 #
+# SEVENTH KIND, 2026-11-30: ComputeVolumeAttachment joined the arm when the chart enabled
+# it by default. EVERYTHING BELOW WAS MEASURED ON SIX KINDS. The seventh is in scope but
+# NOT yet separately measured; a dispatch after merge produces that reading.
+#
 # WHAT THE KIND SET ESTABLISHES. The six CRs fail in two distinct ways. MEASURED
 # HERE, from the raw conditions of run 46318989206 (1.3.0): Ready is present on
 # all six, and all six also carry Synced=False/ReconcileError.

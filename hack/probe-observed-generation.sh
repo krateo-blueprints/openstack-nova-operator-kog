@@ -118,9 +118,10 @@ GROUP=nova.openstack.krateo.io
 # missing here would be SILENTLY skipped -- a narrower result than it appears --
 # so the self-test derives the enabled set from values.yaml and compares, and the
 # live run compares against the RestDefinitions the cluster actually has.
-# EXCLUDED, on purpose: ComputeVolumeAttachment ships `enabled: false`, renders no
-# RestDefinition and so generates no CRD; there is nothing to hold a CR against.
-kinds() { printf '%s\n' Instance ComputeFlavor ComputeKeypair ComputeServerGroup ComputeAggregate ComputeQuota; }
+# ComputeVolumeAttachment joined on 2026-11-30 when the chart enabled it by default. The
+# arm's failure-mode table was measured on SIX kinds; the seventh is in scope here
+# but not yet separately measured.
+kinds() { printf '%s\n' Instance ComputeFlavor ComputeKeypair ComputeServerGroup ComputeAggregate ComputeQuota ComputeVolumeAttachment; }
 
 cr_name() { printf 'og-probe-%s' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; }
 
@@ -152,6 +153,12 @@ EOF
   quota_set:
     cores: 20
     instances: 10
+EOF
+    ;;
+    ComputeVolumeAttachment) cat <<EOF
+  server_id: "00000000-0000-0000-0000-000000000000"
+  volumeAttachment:
+    volumeId: "00000000-0000-0000-0000-000000000001"
 EOF
     ;;
     *) return 1 ;;
@@ -1028,8 +1035,6 @@ og-probe-a is first on this line
   got_kinds=$(kinds | sort | tr '\n' ' ')
   t "the arm's Kinds are exactly the chart's enabled Kinds" "$want_kinds" "$got_kinds"
   t "that comparison is not two empty strings" 1 "$([ -n "$want_kinds" ] && echo 1 || echo 0)"
-  t "ComputeVolumeAttachment (enabled:false) is not in the arm" 0 \
-    "$(printf '%s\n' "$m" | grep -c VolumeAttachment || true)"
 
   printf '\n  %d passed, %d failed\n' "$pass" "$fail_n"
   [ "$fail_n" -eq 0 ] || { printf 'FAIL: the probe logic is wrong; no cluster reading would be readable\n' >&2; exit 1; }
