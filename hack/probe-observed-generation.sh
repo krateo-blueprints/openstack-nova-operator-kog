@@ -1221,6 +1221,15 @@ og-probe-a is first on this line
   t "the arm's Kinds are exactly the chart's enabled Kinds" "$want_kinds" "$got_kinds"
   t "that comparison is not two empty strings" 1 "$([ -n "$want_kinds" ] && echo 1 || echo 0)"
 
+  # THE REAL ENTRY POINT, as a child process (the functions above are the easy-to-call part).
+  local self="${BASH_SOURCE[0]}" crash_rc finding_rc
+  PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; crash_rc=$?
+  t "entry point: an unbound-variable crash exits 3 (VOID), never 1 (FINDING)" 3 "$crash_rc"
+  PROBE_SELFTEST_FINDING=1 bash "$self" /nonexistent ctx >/dev/null 2>&1; finding_rc=$?
+  t "entry point: a genuine verdict exit 1 is kept as 1 (the guard does not swallow findings)" 1 "$finding_rc"
+  t "entry point: the crash message says nothing was measured" 1 \
+    "$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx 2>&1 | grep -c 'INSTRUMENT CRASHED.*NOTHING was measured' || true)"
+
   printf '\n  %d passed, %d failed\n' "$pass" "$fail_n"
   [ "$fail_n" -eq 0 ] || { printf 'FAIL: the probe logic is wrong; no cluster reading would be readable\n' >&2; exit 1; }
   ok "classifier separates ABSENT / ZERO / STAMPED / UNREADABLE, the control gates, the verdict can fail"
@@ -1233,6 +1242,23 @@ og-probe-a is first on this line
 KUBECONFIG_PATH="${1:?usage: probe-observed-generation.sh <kubeconfig> <context> [namespace] | --self-test}"
 CONTEXT="${2:?usage: probe-observed-generation.sh <kubeconfig> <context> [namespace] | --self-test}"
 NS="${3:-krateo-system}"
+# A CRASH IS A VOID, NEVER A FINDING. Exit 1 means "observedGeneration FINDING" to the workflow, but
+# this script has no `set -e`, and an unbound variable (`set -u`) or the in-run self-test's own
+# `exit 1` also exit 1. The only legitimate exit 1 is `exit "$final"` at the bottom, which sets
+# VERDICT_REACHED first; an exit 1 without it is an instrument failure and is rewritten to 3 (VOID).
+VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
+crash_guard() {
+  local rc=$?
+  if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then
+    printf '\n\033[33mVOID: the INSTRUMENT CRASHED (exit 1 before any verdict was reached). NOTHING was measured. This is not a finding and not a pass.\033[0m\n' >&2
+    exit 3
+  fi
+}
+trap crash_guard EXIT
+# Test-only hooks, evaluated before anything else runs, so the self-test can drive the REAL entry point.
+[ -z "${PROBE_SELFTEST_CRASH:-}" ] || : "${UNSET_ON_PURPOSE}"
+[ -z "${PROBE_SELFTEST_FINDING:-}" ] || { VERDICT_REACHED=1; exit 1; }
 WINDOW="${PROBE_WINDOW:-300}"
 K() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$CONTEXT" "$@"; }
 
@@ -1580,4 +1606,5 @@ if [ -n "$WIRE" ]; then
   printf '  WIRING PROOF result: exit %s (CANARY=%s). %s\n' "$final" "$CANARY" \
     "$([ "$final" -eq 5 ] && echo 'Exit 5 is the EXPECTED outcome: detection, the FINDING line and the exit-5 mapping all held.' || echo 'Not the expected exit 5: the wiring was NOT proved by this run (a status/escalation finding outranks 5, or the target was absent).')"
 fi
+VERDICT_REACHED=1
 exit "$final"

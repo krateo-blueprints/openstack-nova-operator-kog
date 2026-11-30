@@ -99,6 +99,7 @@ PROGRESS_RE = re.compile(r"drift check (\d+) of (\d+)")
 REPLACEMENT_RE = re.compile(r"the same difference has been reported on \d+ consecutive checks")
 PROGRESS_MIN_VERSION = (1, 1, 0)   # first appearance, measured at the ADJACENT tags 1.0.1 (absent) and 1.1.0 (present); drift.go 6895 B -> 10042 B
 SELFCHECK_UA = "drift-arm-selfcheck"
+ANALYSIS_SENTINEL = "ANALYSIS-COMPLETE"
 
 QUOTA_POPULATED = {"cores": 20, "instances": 10, "ram": 51200, "key_pairs": 100,
                    "metadata_items": 128, "server_groups": 10, "server_group_members": 10}
@@ -359,6 +360,40 @@ def progress_report(samples, subject_reqs, version, subject_verdict):
     return rep
 
 
+def tally_events(events):
+    """Per reason: `objects` (Event objects carrying it) and `occurrences` (sum of `count`, falling back
+    to `series.count`, then 1). KEPT DISTINCT: client-go events aggregation (PEER-REPORTED, not read by
+    this arm's author) folds an isomorphic repeat within 6 minutes into one Event SERIES, so objects
+    undercount repeats. `count_fields` is how many of the objects actually CARRIED a count: 0 means the
+    field was ABSENT everywhere, so occurrences == objects is an assumption, not a reading."""
+    out = {}
+    for e in events:
+        r = out.setdefault(e.get("reason", "?"), {"objects": 0, "occurrences": 0, "count_fields": 0})
+        c = e.get("count")
+        if not isinstance(c, int) or isinstance(c, bool):
+            c = e.get("series_count")
+        r["objects"] += 1
+        if isinstance(c, int) and not isinstance(c, bool) and c >= 1:
+            r["occurrences"] += c
+            r["count_fields"] += 1
+        else:
+            r["occurrences"] += 1
+    return out
+
+
+def fmt_events(ev):
+    if not isinstance(ev, dict):
+        return str(ev)
+    if not ev:
+        return "none (objects=0 occurrences=0)"
+    parts = []
+    for k in sorted(ev):
+        v = ev[k]
+        note = "" if v["count_fields"] else " [count field ABSENT on every object: occurrences is ASSUMED = objects, not read]"
+        parts.append("%s: objects=%d occurrences=%d%s" % (k, v["objects"], v["occurrences"], note))
+    return "; ".join(parts)
+
+
 def judge_arm(arm, reqs, samples, events, ctl_lines, resync):
     d = ARMS[arm]
     mine = [r for r in reqs if r.get("arm") == arm]
@@ -394,9 +429,7 @@ def judge_arm(arm, reqs, samples, events, ctl_lines, resync):
         by[r["m"]] = by.get(r["m"], 0) + 1
     writes_total = sum(1 for r in mine if r["m"] in WRITE_METHODS)
     writes_win = sum(1 for r in mine if r["m"] in WRITE_METHODS and r["ts"] >= start)
-    ev = {}
-    for e in events or []:
-        ev[e.get("reason", "?")] = ev.get(e.get("reason", "?"), 0) + 1
+    ev = tally_events(events or [])
     trans, last = [], None
     for s in sorted(ok, key=lambda s: s["t"]):
         key = json.dumps(s["conds"], sort_keys=True)
@@ -460,6 +493,10 @@ def analyse(reqs, samples, events, ctl_text, bad_lines=0, version=None):
         rep["notes"].append("%d unparseable mock-log line(s) ignored" % bad_lines)
     if events is None:
         rep["notes"].append("events UNREAD (this is not zero events)")
+    rep["notes"].append(
+        "unstructured-runtime version: NOT READ -- it is not available at runtime (the RDC image's go.mod is not readable from the cluster) and no oasgen->runtime mapping is asserted here. "
+        "Event numbers below are NOT COMPARABLE across unstructured-runtime v1.38.2, which changed event routing (upstream #141): before it a reason was compared with the string \"Normal\", which no reason equals, so every event was throttled; "
+        "v1.38.1 old route, v1.38.2 new route, v1.39.0 identical to v1.38.2 (all PEER-REPORTED, not re-measured here). As reported, nothing published pins v1.38.2 or later yet, so held numbers are on the old universally-throttled path -- UNVERIFIED for this run (oasgen %s)." % (version or "UNPROVEN"))
     if ctl_text is None:
         rep["notes"].append("controller log UNREAD (this is not zero lines)")
     for a in ORDER:
@@ -489,8 +526,8 @@ def render(rep):
                    % ("", a["kind"], a["has_update"], a["span_s"], a["window_start_basis"], a["requests"], a["by_method"]))
         out.append("%-10s   writes_total=%d writes_after_window_start=%d latch_seen=%s latch_observable=%s"
                    % ("", a["writes_total"], a["writes_in_window"], a["latch_seen"], a["latch_observable"]))
-        out.append("%-10s   events=%s; controller-log lines naming this CR with drift|updat|patch=%s (best-effort grep)"
-                   % ("", a["events"], a["ctl_lines"]))
+        out.append("%-10s   events (objects = Event objects, occurrences = sum of count; NOT the same): %s; controller-log lines naming this CR with drift|updat|patch=%s (best-effort grep)"
+                   % ("", fmt_events(a["events"]), a["ctl_lines"]))
         for t in a["transitions"]:
             out.append("%-10s   +%6.0fs  %s" % ("", t["at_s"], t["conds"]))
     p = rep.get("progress")
@@ -821,11 +858,100 @@ def self_test():
     print("== the stand-in never logs a header or a body")
     t("no logged line contains the token literal", 0, sum(1 for r in reqs if "placeholder" in json.dumps(r)))
 
+    print("== events: objects and occurrences are separate quantities")
+    ev_t = tally_events([{"reason": "ResourceUpdated", "count": 3}, {"reason": "ResourceUpdated", "series_count": 2},
+                         {"reason": "ResourceUpdated"}, {"reason": "Other"}])
+    t("occurrences sum count, then series.count, then 1; objects counts objects", (3, 6), (ev_t["ResourceUpdated"]["objects"], ev_t["ResourceUpdated"]["occurrences"]))
+    t("count_fields counts only the objects that carried a count", (2, 0), (ev_t["ResourceUpdated"]["count_fields"], ev_t["Other"]["count_fields"]))
+    t("count absent everywhere is SAID, not collapsed", True, "ABSENT on every object" in fmt_events(ev_t) and "ASSUMED" in fmt_events({"X": ev_t["Other"]}))
+    t("a present count is not flagged absent", False, "ABSENT" in fmt_events({"R": {"objects": 1, "occurrences": 4, "count_fields": 1}}))
+    rep_e = analyse(reqs_p, samples_p, [{"name": "drift-subject-a", "reason": "ResourceUpdated", "count": 5, "series_count": None}], "", 0, "1.5.1")[0]
+    t("analyse carries objects=1 occurrences=5 through to the render", True,
+      "objects=1 occurrences=5" in render(rep_e) and "NOT COMPARABLE across unstructured-runtime v1.38.2" in render(rep_e))
+    t("the write counts are unchanged by event data", sa["writes_total"], arm(rep_e, "subject-a")["writes_total"])
+
+    print("== main(), driven through the REAL argument list the workflow passes (a witness where the code is hard to call)")
+    import contextlib
+    import io
+    import tempfile
+
+    def run_main(reqs_, samples_, extra=(), events_=None, ctl_=None, with_ctl=True, with_events=True):
+        d = tempfile.mkdtemp(prefix="drift-main-")
+        mp, sp = os.path.join(d, "mock.log"), os.path.join(d, "samples.jsonl")
+        with open(mp, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in reqs_))
+        with open(sp, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in samples_))
+        args = ["analyse", "--mock-log", mp, "--samples", sp]
+        if with_events:
+            ep = os.path.join(d, "events.json")
+            with open(ep, "w") as f:
+                json.dump({"items": events_ or []}, f)
+            args += ["--events", ep]
+        if with_ctl:
+            cp = os.path.join(d, "ctl.log")
+            with open(cp, "w") as f:
+                f.write(ctl_ or "")
+            args += ["--ctl-log", cp]
+        args += list(extra)
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            rc_ = main(args)
+        return rc_, buf.getvalue(), err.getvalue()
+
+    rcm, outm, _ = run_main(reqs_p, samples_p, ["--oasgen-version", "1.5.1"])
+    t("main(): clean run exits 0", 0, rcm)
+    t("main(): clean run prints the verdict table and the completion sentinel with exit=0", True,
+      "subject-a" in outm and ("%s exit=0" % ANALYSIS_SENTINEL) in outm)
+    rcm, outm, _ = run_main(reqs_c, samples_c, ["--oasgen-version", "1.5.1"], with_ctl=False)
+    t("main(): FINDING run (a `5 of 5`) exits 1 and carries the sentinel exit=1", (1, True),
+      (rcm, ("%s exit=1" % ANALYSIS_SENTINEL) in outm))
+    rcm, outm, _ = run_main([], samples_p, ["--oasgen-version", "1.5.1"], with_events=False)
+    t("main(): VOID run (no stand-in requests) exits 2, sentinel exit=2, never a pass", (2, True, False),
+      (rcm, ("%s exit=2" % ANALYSIS_SENTINEL) in outm, "EXIT 0" in outm))
+    rcm, outm, _ = run_main(reqs_p, samples_p, ["--oasgen-version", "1.0.0"])
+    t("main(): progress VOID-by-version keeps the drift arms' exit 0 and prints the progress line", (0, True),
+      (rcm, "progress" in outm and "VOID" in outm.split("progress", 1)[1]))
+    rcm, outm, _ = run_main(reqs_z, samples_z, ["--oasgen-version", "1.5.1"])
+    t("main(): zero progress strings -> exit 0, progress line VOID (positive control)", (0, True),
+      (rcm, "POSITIVE CONTROL FAILED" in outm or "UNREADABLE" in outm))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rcu = main(["analyse", "--samples", "x"])
+    t("main(): a usage error keeps its own code 64", 64, rcu)
+    with contextlib.redirect_stdout(io.StringIO()):
+        rcg = main(["token-gate", "ABSENT"])
+    t("main(): token-gate ABSENT proceeds (0)", 0, rcg)
+    _an = analyse
+    try:
+        def _boom(*a, **k):
+            raise NameError("name 'an' is not defined")
+        globals()["analyse"] = _boom
+        rcx, outx, errx = run_main(reqs_p, samples_p, ["--oasgen-version", "1.5.1"])
+    finally:
+        globals()["analyse"] = _an
+    t("main(): an UNEXPECTED EXCEPTION is VOID (2), never FINDING (1)", 2, rcx)
+    t("main(): the crash says plainly that the instrument crashed and nothing was measured", True,
+      "INSTRUMENT CRASHED" in outx and "NOTHING was measured" in outx)
+    t("main(): a crash prints NO completion sentinel (so the workflow cannot read it as a verdict)", False, ANALYSIS_SENTINEL in outx)
+
     print("\n  %d passed, %d failed" % (npass, nfail))
     return 0 if nfail == 0 else 1
 
 
 def main(argv):
+    """Top level: a crash is a VOID (2), never a FINDING (1). Usage errors keep 64."""
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except BaseException as e:   # incl. KeyboardInterrupt: nothing was measured either way
+        import traceback
+        traceback.print_exc()
+        print("VOID: the INSTRUMENT CRASHED (%s: %s). NOTHING was measured. This is not a finding, not a pass and not zero writes." % (type(e).__name__, e))
+        return EXIT_VOID
+
+
+def _main(argv):
     if argv[:1] == ["--self-test"]:
         return self_test()
     if argv[:1] == ["mock"]:
@@ -857,7 +983,8 @@ def main(argv):
             try:
                 with open(opt["events"]) as f:
                     items = json.load(f).get("items", [])
-                events = [{"name": (e.get("involvedObject") or {}).get("name", ""), "reason": e.get("reason", "")} for e in items]
+                events = [{"name": (e.get("involvedObject") or {}).get("name", ""), "reason": e.get("reason", ""),
+                           "count": e.get("count"), "series_count": (e.get("series") or {}).get("count")} for e in items]
             except (OSError, ValueError):
                 events = None
         if "ctl-log" in opt:
@@ -866,10 +993,13 @@ def main(argv):
                     ctl = f.read()
             except OSError:
                 ctl = None
-        rep, rc = an(reqs, samples, events, ctl, bad, version)
+        rep, rc = analyse(reqs, samples, events, ctl, bad, version)
         print(render(rep))
         print({0: "EXIT 0: no VOID and no FINDING among the drift arms (the progress line is separate: read its status above)", 1: "EXIT 1: FINDING (an arm, or the progress sequence, contradicted its prediction)",
                2: "EXIT 2: VOID (something was NOT measured; this is not a pass)"}[rc])
+        # SENTINEL: printed only after the analysis ran to the end. The workflow treats an exit 1 as a
+        # FINDING only if this line is in the output; a script killed or broken before here has none.
+        print("%s exit=%d" % (ANALYSIS_SENTINEL, rc))
         return rc
     print(__doc__, file=sys.stderr)
     return EXIT_USAGE

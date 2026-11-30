@@ -38,11 +38,39 @@ name: drift-empty-arm
 # verbosity (oasgen 0.26.1 is a hard floor because connector-verbose logged credential
 # headers), and the stand-in logs neither headers nor bodies.
 #
-# DISPATCH ONLY, AND IT MUST STAY THAT WAY: the required contexts on main are exactly
-# `validate` and `smoke`. This must never become a third. Its offline `--self-test` is
-# registered in validate.yaml by whoever sequences that file (see the PR body); until then it
-# runs in this workflow's first step.
+# NEVER PER-PR, AND IT MUST STAY THAT WAY: the required contexts on main are exactly
+# `validate` and `smoke`. This must never become a third. It is dispatched by hand, and is
+# also CALLED daily by upstream-watch.yaml (`canary: true`) at the newest resolved oasgen
+# release, which is non-blocking by construction (a scheduled run gates nothing). Its offline
+# `--self-test` runs in validate.yaml and again in this workflow's first step.
+#
+# CANARY MODE (`canary: true`, workflow_call only). The verdict step then NEVER fails the job:
+# it writes `verdict=pass|finding|void` to its job output and the caller files (or does not
+# file) the issue. VOID is a warning in the run and nothing else: an issue about our own
+# instrument being unavailable trains everyone to close issues unread. A job that dies before
+# the verdict step (install, gate, timeout) has an EMPTY output, which the caller reads as VOID.
+# A manual dispatch is unchanged: exit codes 0/1/2/5 as before.
 on:
+  workflow_call:
+    inputs:
+      oasgen:
+        description: "oasgen-provider version to install and PROVE."
+        type: string
+        required: true
+      window:
+        description: "Seconds to watch (see the dispatch input)."
+        type: string
+        required: false
+        default: "1260"
+      canary:
+        description: "Daily-canary mode: the verdict step never fails the job and reports through the `verdict` output."
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      verdict:
+        description: "pass | finding | void. EMPTY means the job never reached its verdict step: read it as VOID."
+        value: ${{ jobs.drift-empty.outputs.verdict }}
   workflow_dispatch:
     inputs:
       oasgen:
@@ -65,10 +93,17 @@ env:
 jobs:
   drift-empty:
     runs-on: ubuntu-latest
+    # 60 minutes against ~5 of cluster setup + the 1260s (21 min) default window + collection.
     timeout-minutes: 60
+    # Canary mode only: a dead instrument (install failure, gate VOID, timeout) must not redden the
+    # caller; its empty verdict output is read as VOID there. A manual dispatch fails as before.
+    continue-on-error: ${{ inputs.canary == true }}
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
     env:
       OASGEN_VERSION: ${{ inputs.oasgen }}
       WINDOW_S: ${{ inputs.window }}
+      CANARY: ${{ inputs.canary && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -293,6 +328,7 @@ jobs:
           [ "$n" -gt 0 ] || rm -f "$OUT/ctl.log"
 
       - name: Verdict (VOID / FINDING / PASS / MEASURED are distinct)
+        id: verdict
         run: |
           set -uo pipefail
           export LC_ALL=C
@@ -311,6 +347,14 @@ jobs:
           else
             echo "::notice::controller log UNREAD, so the credential canary did not run (not a clean canary)"
           fi
+          # A FINDING is only a finding if the analysis RAN TO THE END: the script prints
+          # "ANALYSIS-COMPLETE exit=N" after the table and before returning. Exit 1 without that
+          # line is a crash that still yielded 1 (killed, syntax error before the script's own
+          # catch-all, OOM): nothing was measured, so it is reported as VOID (2), never FINDING.
+          if [ "$rc" = 1 ] && ! grep -qx 'ANALYSIS-COMPLETE exit=1' "$OUT/verdict.txt"; then
+            echo "::error::VOID -- the INSTRUMENT FAILED (exit 1 with no ANALYSIS-COMPLETE line, so no verdict table was produced). NOTHING was measured. This is not a finding."
+            rc=2
+          fi
           case "$rc" in
             0) echo "::notice::every arm PASS or MEASURED at oasgen $OASGEN_VERSION. subject-b is a report: read its line, not just the colour. The progress line is a separate question and may be VOID or MEASURED without failing the run: read it too." ;;
             1) echo "::error::FINDING -- an arm contradicted its prediction. Read the table." ;;
@@ -318,6 +362,15 @@ jobs:
             5) ;;
             *) echo "::error::unexpected exit $rc" ;;
           esac
+          if [ "$CANARY" = true ]; then
+            # Exit 5 (credential canary) is a finding too. Anything else non-0/1/5 is VOID.
+            case "$rc" in 0) v=pass ;; 1|5) v=finding ;; *) v=void ;; esac
+            echo "verdict=$v" >> "$GITHUB_OUTPUT"
+            if [ "$v" = void ]; then
+              echo "::warning::drift canary VOID at oasgen $OASGEN_VERSION (arm exit $rc): NOTHING was measured. Not a pass, not a finding, and no issue is filed for it."
+            fi
+            exit 0
+          fi
           exit "$rc"
 
       - name: Keep the raw record
