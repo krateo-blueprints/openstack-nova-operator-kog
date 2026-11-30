@@ -78,6 +78,93 @@ mock_conf() {
     '}'
 }
 
+# ---------------------------------------------------------------------------
+# THE VERDICT LOGIC, as functions. It was inline, which meant the only way to
+# reach a FINDING was a cluster run -- and across 4 CI runs none ever did, so
+# nothing showed these verdicts COULD be emitted. The main flow below calls
+# exactly these functions; the self-test calls them on fixtures and on mutated
+# copies, so a verdict that cannot fire is caught offline.
+# ---------------------------------------------------------------------------
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# classify_arm_a <crd-summary-json> -> void | both | vol-only | srv-only | neither
+classify_arm_a() {
+  printf '%s' "$1" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+# CONTROL: the spec must carry SOMETHING, or "volumeId absent" is "schema empty".
+any_props = any(v for v in d["spec_props"].values())
+has_vol = any("volumeId" in v for v in d["va_props"].values())
+has_srv = any("server_id" in v for v in d["spec_props"].values())
+if not any_props:
+    print("void")
+elif has_vol and has_srv:
+    print("both")
+elif has_vol:
+    print("vol-only")
+elif has_srv:
+    print("srv-only")
+else:
+    print("neither")
+'
+}
+
+# classify_arm_b <controller request paths, one per line> -> literal | unmeasured | substituted
+classify_arm_b() {
+  local lits ids
+  lits=$(literal_count "$1")
+  ids=$(printf '%s\n' "$1" | grep -c "${SRV}" || true)
+  if [ "${lits:-0}" -gt 0 ]; then echo literal
+  elif [ "${ids:-0}" -lt 1 ]; then echo unmeasured
+  else echo substituted
+  fi
+}
+
+# verdict_class <arm A> <arm B> -> pass | finding. The exit-0 / exit-1 decision.
+verdict_class() {
+  if [ "$1" = both ] && [ "$2" = substituted ]; then echo pass; else echo finding; fi
+}
+
+# run_mutated <function to mutate> <sed expr> <function to call> [args...]
+# Runs <call> in a SUBSHELL in which <function to mutate> has been redefined from its
+# own `declare -f` text with the sed expression applied. The mutant is derived from
+# the real code, never retyped, so it cannot drift from it.
+run_mutated() {
+  local fn="$1" expr="$2" call="$3"
+  shift 3
+  ( eval "$(declare -f "$fn" | sed "$expr")"; "$call" "$@" )
+}
+# mutation_applied <function> <sed expr> -> changed | UNCHANGED. A mutation that
+# silently fails to apply proves nothing (it happened elsewhere in this repo, caught
+# only because the guard arms went red).
+mutation_applied() {
+  local a b
+  a=$(declare -f "$1"); b=$(printf '%s\n' "$a" | sed "$2")
+  [ "$a" != "$b" ] && echo changed || echo UNCHANGED
+}
+
+# vam_child <script> [ENV=VAL ...] -- run the REAL script from the repo root against a
+# kubectl that always fails, report `rc=N` then its combined output. rc is read on the
+# line after the command (never after a pipe). PROBE_VAM_CHILD stops the child from
+# re-running this self-test, which would recurse without end.
+vam_child() {
+  local script="$1" stub out rc
+  shift
+  stub=$(mktemp -d); out=$(mktemp)
+  printf '#!/bin/sh\nexit 1\n' > "$stub/kubectl"; chmod +x "$stub/kubectl"
+  ( cd "$ROOT" && env "$@" PATH="$stub:$PATH" PROBE_VAM_CHILD=1 bash "$script" /nonexistent ctx ) > "$out" 2>&1
+  rc=$?
+  printf 'rc=%s\n' "$rc"; cat "$out"
+  rm -rf "$stub" "$out"
+}
+# void_mutant_script -- a copy of this script whose API-reachability control is a no-op.
+void_mutant_script() {
+  local d; d=$(mktemp -d)
+  ln -s "$ROOT/hack/lib" "$d/lib"
+  sed 's#^K get --raw /readyz > /dev/null 2>&1#true#' "${BASH_SOURCE[0]}" > "$d/mutant.sh"
+  printf '%s\n' "$d/mutant.sh"
+}
+
 self_test() {
   assert_arms_callable
   local pass=0 fail_n=0
@@ -117,6 +204,81 @@ self_test() {
   t "entry point: a genuine verdict exit 1 is kept as 1 (the guard does not swallow findings)" 1 "$finding_rc"
   t "entry point: the crash message says nothing was measured" 1 \
     "$(PROBE_SELFTEST_CRASH=1 bash "$self" /nonexistent ctx 2>&1 | grep -c 'INSTRUMENT CRASHED.*NOTHING was measured' || true)"
+
+  # ======================================================================
+  # MUTATION PROOFS -- each verdict this arm can emit is shown REACHABLE, and
+  # shown to be what the comparison (not luck) produces. Offline: no cluster run
+  # has yet emitted a non-pass verdict from this arm.
+  # ======================================================================
+  local fx_both fx_srv fx_neither fx_empty
+  fx_both='{"spec_props":{"v2-1":["server_id","volumeAttachment"]},"va_props":{"v2-1":["device","volumeId"]}}'
+  fx_srv='{"spec_props":{"v2-1":["server_id","volumeAttachment"]},"va_props":{"v2-1":["device"]}}'
+  fx_neither='{"spec_props":{"v2-1":["volumeAttachment"]},"va_props":{"v2-1":["device"]}}'
+  fx_empty='{"spec_props":{"v2-1":[]},"va_props":{"v2-1":[]}}'
+  local ma_sed='s/has_vol = any(/has_vol = True or any(/'
+  local mb_sed='s/grep -cE .* || true/grep -cE NEVERMATCHXYZ || true/'
+  local mv_sed='s/if .*; then/if true; then/'
+  local mn_sed='s/if not any_props:/if False:/'
+
+  # ARM A FINDING PATH: spec.volumeAttachment.volumeId failing to survive.
+  t "ARM A FINDING: volumeId absent (server_id present) is srv-only" srv-only "$(classify_arm_a "$fx_srv")"
+  t "ARM A FINDING: volumeId absent and server_id absent is neither" neither "$(classify_arm_a "$fx_neither")"
+  t "ARM A control: both present is both (a pass shape)" both "$(classify_arm_a "$fx_both")"
+  t "ARM A FINDING reaches exit 1 (verdict_class finding)" finding "$(verdict_class "$(classify_arm_a "$fx_srv")" substituted)"
+  t "ARM A MUTATION applies (guard 1: the code under test CHANGED)" changed "$(mutation_applied classify_arm_a "$ma_sed")"
+  t "ARM A MUTATION: volumeId check no-oped, absent fixture WRONGLY accepted" both \
+    "$(run_mutated classify_arm_a "$ma_sed" classify_arm_a "$fx_srv")"
+  t "ARM A MUTANT permissive (guard 2: still accepts both-present)" both \
+    "$(run_mutated classify_arm_a "$ma_sed" classify_arm_a "$fx_both")"
+
+  # ARM A VOID PATH (empty schema): must not be mislabelled a finding.
+  t "ARM A VOID: an empty spec schema is void, not neither" void "$(classify_arm_a "$fx_empty")"
+  t "ARM A VOID MUTATION applies (guard 1)" changed "$(mutation_applied classify_arm_a "$mn_sed")"
+  t "ARM A VOID MUTATION: control no-oped, empty schema WRONGLY a finding" neither \
+    "$(run_mutated classify_arm_a "$mn_sed" classify_arm_a "$fx_empty")"
+  t "ARM A VOID MUTANT permissive (guard 2: still classifies srv-only)" srv-only \
+    "$(run_mutated classify_arm_a "$mn_sed" classify_arm_a "$fx_srv")"
+
+  # ARM B FINDING PATH: {volume_id} left literal on the wire.
+  local lit_paths sub_paths
+  lit_paths="/v2.1/p/servers/${SRV}/os-volume_attachments/%7Bvolume_id%7D"
+  sub_paths="/v2.1/p/servers/${SRV}/os-volume_attachments/${VOL}"
+  t "ARM B FINDING: a path carrying the literal template is literal" literal "$(classify_arm_b "$lit_paths")"
+  t "ARM B control: a substituted path is substituted" substituted "$(classify_arm_b "$sub_paths")"
+  t "ARM B FINDING reaches exit 1 (verdict_class finding)" finding "$(verdict_class both "$(classify_arm_b "$lit_paths")")"
+  t "ARM B MUTATION applies (guard 1: the code under test CHANGED)" changed "$(mutation_applied literal_count "$mb_sed")"
+  t "ARM B MUTATION: literal check no-oped, literal fixture WRONGLY accepted" substituted \
+    "$(run_mutated literal_count "$mb_sed" classify_arm_b "$lit_paths")"
+  t "ARM B MUTANT permissive (guard 2: still accepts substituted)" substituted \
+    "$(run_mutated literal_count "$mb_sed" classify_arm_b "$sub_paths")"
+  t "ARM B: no controller path at all is unmeasured (main maps it to exit 1)" unmeasured "$(classify_arm_b "")"
+
+  # THE PASS/FINDING DECISION ITSELF.
+  t "verdict: both + substituted is the ONLY pass" pass "$(verdict_class both substituted)"
+  t "verdict: both + unmeasured is a finding, not a pass" finding "$(verdict_class both unmeasured)"
+  t "VERDICT MUTATION applies (guard 1)" changed "$(mutation_applied verdict_class "$mv_sed")"
+  t "VERDICT MUTATION: decision no-oped, srv-only run WRONGLY a pass" pass \
+    "$(run_mutated verdict_class "$mv_sed" verdict_class srv-only substituted)"
+  t "VERDICT MUTANT permissive (guard 2: still passes the passing control)" pass \
+    "$(run_mutated verdict_class "$mv_sed" verdict_class both substituted)"
+
+  # THE VOID PATH, through the REAL script: a control (API reachability) fails.
+  local vreal vmut_script vmut vmut_ctl
+  vreal=$(vam_child "${BASH_SOURCE[0]}" X=1)
+  t "VOID PATH: a failing control exits 3" 1 "$(printf '%s\n' "$vreal" | grep -c '^rc=3$' || true)"
+  t "VOID PATH: it names the control that failed" 1 "$(printf '%s\n' "$vreal" | grep -c 'VOID: cannot reach the API server' || true)"
+  t "VOID PATH: it is NOT reported as a pass" 0 "$(printf '%s\n' "$vreal" | grep -c 'BOTH ARMS PASS' || true)"
+  t "VOID PATH: it is NOT reported as a finding (rc is not 1)" 0 "$(printf '%s\n' "$vreal" | grep -c '^rc=1$' || true)"
+  vmut_script=$(void_mutant_script)
+  t "VOID MUTATION applies (guard 1: mutant script differs from real)" differ \
+    "$(cmp -s "${BASH_SOURCE[0]}" "$vmut_script" && echo same || echo differ)"
+  vmut=$(vam_child "$vmut_script" X=1)
+  t "VOID MUTATION: control no-oped, the VOID no longer names it" 0 \
+    "$(printf '%s\n' "$vmut" | grep -c 'VOID: cannot reach the API server' || true)"
+  vmut_ctl=$(vam_child "$vmut_script" PROBE_SELFTEST_FINDING=1)
+  t "VOID MUTANT permissive (guard 2: still exits 1 on the finding hook)" 1 \
+    "$(printf '%s\n' "$vmut_ctl" | grep -c '^rc=1$' || true)"
+  rm -rf "$(dirname "$vmut_script")"
 
   printf '\n  %d passed, %d failed\n' "$pass" "$fail_n"
   [ "$fail_n" -eq 0 ] || fail "the mock config or the literal reader is wrong; no cluster result would be readable"
@@ -182,7 +344,8 @@ PLURAL=computevolumeattachments
 CFG=probe-vam-cfg
 
 say "mock config and literal reader, before touching the cluster"
-self_test
+# PROBE_VAM_CHILD is set only by the self-test's own child runs, which must not re-enter it.
+[ -n "${PROBE_VAM_CHILD:-}" ] || self_test
 
 say "preconditions -- each failure says what it means"
 K get --raw /readyz > /dev/null 2>&1 \
@@ -407,24 +570,7 @@ printf '    served versions : %s\n' "$(printf '%s' "$ARM_A" | python3 -c 'import
 printf '    spec properties : %s\n' "$(printf '%s' "$ARM_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec_props"])')"
 printf '    volumeAttachment: %s\n' "$(printf '%s' "$ARM_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["va_props"])')"
 
-A_VERDICT=$(printf '%s' "$ARM_A" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-# CONTROL: the spec must carry SOMETHING, or "volumeId absent" is "schema empty".
-any_props = any(v for v in d["spec_props"].values())
-has_vol = any("volumeId" in v for v in d["va_props"].values())
-has_srv = any("server_id" in v for v in d["spec_props"].values())
-if not any_props:
-    print("void")
-elif has_vol and has_srv:
-    print("both")
-elif has_vol:
-    print("vol-only")
-elif has_srv:
-    print("srv-only")
-else:
-    print("neither")
-')
+A_VERDICT=$(classify_arm_a "$ARM_A")
 case "$A_VERDICT" in
   void)
     void "the CRD's spec has NO properties at all, so 'volumeId absent' would be
@@ -535,18 +681,16 @@ else
   WITH_IDS=$(printf '%s\n' "$CTL_PATHS" | grep -c "${SRV}" || true)
   printf '    controller requests: %s   carrying %s: %s   literal templates: %s\n' \
     "$SUBBED" "$SRV" "$WITH_IDS" "$LITERALS"
-  if [ "${LITERALS:-0}" -gt 0 ]; then
-    ARM_B=literal
+  ARM_B=$(classify_arm_b "$CTL_PATHS")
+  if [ "$ARM_B" = literal ]; then
     bad "ARM B = TEMPLATE LEFT LITERAL. $LITERALS request path(s) still carry an
     unsubstituted {name} template, so the mapping did not substitute. The kind
     cannot be enabled as shaped."
-  elif [ "${WITH_IDS:-0}" -lt 1 ]; then
-    ARM_B=unmeasured
+  elif [ "$ARM_B" = unmeasured ]; then
     bad "ARM B = the controller sent $SUBBED attachment request(s) but none carries
     '${SRV}'. Neither substituted nor literal, so nothing is concluded; read the
     path table above."
   else
-    ARM_B=substituted
     ok "ARM B = SUBSTITUTED. $WITH_IDS request path(s) carry the real ids and 0
     carry a literal template, measured on the wire against a request-logging
     stand-in -- the same instrument that settled rd-quota.yaml."
@@ -568,7 +712,7 @@ cat <<'NOTE'
     the `nova-vam` release are left in place so a failure can be read afterwards.
 NOTE
 
-if [ "$A_VERDICT" = "both" ] && [ "${ARM_B:-}" = "substituted" ]; then
+if [ "$(verdict_class "$A_VERDICT" "${ARM_B:-unmeasured}")" = pass ]; then
   ok "BOTH ARMS PASS: the two conditions gating volume_attachment.enabled are met."
   exit 0
 fi
