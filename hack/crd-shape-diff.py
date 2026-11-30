@@ -81,7 +81,32 @@ DEFAULT_RE = re.compile(r"(?:^| )default=(.*?)(?= (?:%s)=|$)" % _KW_ALT)
 # ACKS: (arm, base_version, head_version) -> {patch_sha256, finding, default_class?}
 # Empty on purpose. The first entry belongs to the first intended change, and the
 # refusal message prints the exact hash and diff to record.
-ACKS = {}
+ACKS = {
+    ('platform', '0.98.0', '0.98.0'): {
+        "patch_sha256": "b13cb8f94ab2ea634f5abb2b464e91ef4dc42767a31cbbc183454088fe5e6e3f",
+        "finding": "ComputeVolumeAttachment enabled by default (2026-11-30, Diego's decision, "
+                   "arm re-run green at 0.98.0 with the dotted identifier): 38 lines ADDED, 0 "
+                   "changed, 0 removed. 26 are the new resource CRD (v2-1), 12 its "
+                   "Configuration CRD (v1alpha1). Default render goes 12 -> 14 CRDs, "
+                   "266 -> 304 constrained fields.",
+        "default_class": "the one default is "
+                         "ComputeVolumeAttachmentConfiguration spec.authentication.apiKey.header "
+                         "= 'X-Auth-Token', the SAME default every other Configuration kind "
+                         "already carries; it materialises onto the credential header name only.",
+    },
+    ('floor', '0.54.1', '0.54.1'): {
+        "patch_sha256": "b13cb8f94ab2ea634f5abb2b464e91ef4dc42767a31cbbc183454088fe5e6e3f",
+        "finding": "ComputeVolumeAttachment enabled by default (2026-11-30, Diego's decision, "
+                   "arm re-run green at 0.98.0 with the dotted identifier): 38 lines ADDED, 0 "
+                   "changed, 0 removed. 26 are the new resource CRD (v2-1), 12 its "
+                   "Configuration CRD (v1alpha1). Default render goes 12 -> 14 CRDs, "
+                   "266 -> 304 constrained fields.",
+        "default_class": "the one default is "
+                         "ComputeVolumeAttachmentConfiguration spec.authentication.apiKey.header "
+                         "= 'X-Auth-Token', the SAME default every other Configuration kind "
+                         "already carries; it materialises onto the credential header name only.",
+    },
+}
 
 
 class Void(Exception):
