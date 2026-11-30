@@ -41,9 +41,13 @@ on:
         required: false
         default: "1.3.0"
       window:
-        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0). To observe the oasgen 1.4.0 CreateOutcomeUnresolved escalation use >= 1300 (bound 900s + a 180s resync pass + slack); a shorter window reports it as VOID, never as 'did not fire'."
+        description: "Seconds between the two status readings. Must exceed the controller's resync (180s at 0.52.0). To observe the oasgen 1.4.0 CreateOutcomeUnresolved escalation it must be >= bound + one resync (180s) + slack (30s), where bound is the unresolved_after you set (60s -> >= 270, so the default 300 works) or 900s if unset (-> >= 1110; use 1300). A shorter window reports the escalation as VOID, never as 'did not fire'."
         required: false
         default: "300"
+      unresolved_after:
+        description: "createOutcomeUnresolvedAfter to deliver via rdc.env.REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER (e.g. 60s, which fires inside the default 300s window). Empty leaves it unset (the 900s default; then use window >= 1300). The run is VOID unless the controllers' Starting line reads the value back: a typo'd key or bad value silently yields 900s."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -62,6 +66,9 @@ jobs:
     env:
       OASGEN_VERSION: ${{ inputs.oasgen }}
       PROBE_WINDOW: ${{ inputs.window }}
+      # Passed to the probe too, which READS the bound back from `Starting.` and
+      # goes VOID on a mismatch; helm accepting the value proves nothing.
+      PROBE_REQUESTED_BOUND: ${{ inputs.unresolved_after }}
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
@@ -95,9 +102,14 @@ jobs:
           helm upgrade --install oasgen-provider-crds \
             oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
             --version "$OASGEN_VERSION" -n "$NS" --create-namespace --wait
+          bound_args=()
+          if [ -n "$PROBE_REQUESTED_BOUND" ]; then
+            bound_args=(--set-string "rdc.env.REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER=$PROBE_REQUESTED_BOUND")
+            echo "REQUESTED bound: $PROBE_REQUESTED_BOUND (unverified until the probe reads it back from Starting.)"
+          fi
           helm upgrade --install oasgen-provider \
             oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
-            --version "$OASGEN_VERSION" -n "$NS" --wait --timeout 10m
+            --version "$OASGEN_VERSION" -n "$NS" "${bound_args[@]}" --wait --timeout 10m
 
       # THE VERSION IS PROVEN, NOT ASSUMED. A run that silently used another
       # version measures nothing, so the installed chart is read back from helm

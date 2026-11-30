@@ -41,9 +41,47 @@
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
 #         An unreadable log, a short window or a timeout is VOID (3), never 'did not fire'.
 #
+# THE ESCALATION BOUND, AND WHY A DELIVERY GATE EXISTS. oasgen-provider 1.4.0's
+# CreateOutcomeUnresolved bound is set by REST_CONTROLLER_CREATE_OUTCOME_UNRESOLVED_AFTER,
+# which is DOCUMENTED NOWHERE UPSTREAM as of 1.4.0 (docs/configuration.md lists 16
+# other REST_CONTROLLER_* variables and not this one; its only docs hit is the
+# release log). The four facts below were DERIVED FROM SOURCE AND MEASUREMENT, not
+# read from docs: RE-CHECK THEM against upstream docs once those exist; do not trust
+# this note indefinitely.
+#   1. `0` means TAKE THE DEFAULT (15 minutes), not "disabled". It is resolved in
+#      the controller, so a Starting line printing 0s is correct and is no finding.
+#   2. The knob is reachable only through `rdc.env`, a free-form map the chart
+#      cannot validate.
+#   3. A TYPO'D KEY and an UNPARSEABLE VALUE both yield a silent 15m: env.Duration
+#      returns its default on a parse error, and a misspelled key renders into the
+#      ConfigMap exactly like a correct one (measured upstream, with controls). So
+#      neither failure is visible in the chart, in the rendered ConfigMap, or in
+#      helm's output.
+#   4. Starting.'s createOutcomeUnresolvedAfter, compared with the REQUESTED value,
+#      is the ONLY discriminator that exists. Hence bound_gate(): if the controllers
+#      do not read back what was asked, the run is VOID and aborts before any
+#      object is created. Without it, a 300s window against a silently restored
+#      900s bound yields a clean negative indistinguishable from a working
+#      instrument. DO NOT SKIP OR SOFTEN THIS GATE to save a step; a mismatch is
+#      never a warning.
+#   5. THE TWO CHANNELS DISAGREE IN REPRESENTATION, BY CONSTRUCTION (verified from
+#      upstream source at 1.4.0; upstream's own first docs draft said both read
+#      0s / the same string, and was wrong -- corrected only because a run VOIDed).
+#      Starting. logs the raw time.Duration, so int64 NANOSECONDS (0, 60000000000
+#      for 60s, 900000000000 for 15m; main.go calls no .String() on resync or
+#      either retry interval either). The escalation Info line calls .String() on
+#      `bound`, so "15m0s". Nothing chose this: adding .String() to the Starting.
+#      chain would read as a pure readability fix and would break any site-locked
+#      parser. dur_seconds() therefore accepts BOTH, at every call site, and
+#      rejects only the unparseable. A bare integer is NANOSECONDS, never seconds
+#      (60000000000 read as seconds is 1,900 years and silently inverts the age
+#      test). Re-check this against the upstream docs once they land.
+#
 # Usage: probe-observed-generation.sh <kubeconfig> <context> [namespace]
 #        probe-observed-generation.sh --self-test      (offline, no cluster)
-# Env:   PROBE_WINDOW seconds between the two readings (default 300; must exceed
+# Env:   PROBE_REQUESTED_BOUND  the createOutcomeUnresolvedAfter the install was asked to set
+#        (empty = left unset). The run is VOID unless Starting. reads it back.
+#        PROBE_WINDOW seconds between the two readings (default 300; must exceed
 #        the controller's resync, 180s at 0.52.0)
 export LC_ALL=C
 set -uo pipefail
@@ -244,9 +282,23 @@ starting_values() {
     | while IFS= read -r l; do v=$(kv createOutcomeUnresolvedAfter "$l"); [ -z "$v" ] || printf '%s\n' "$v"; done
 }
 
-# dur_seconds <go-duration> -> integer seconds, or ? if not a plain h/m/s duration.
+# dur_seconds <duration> -> integer seconds, or ? if it cannot be read exactly.
+# TWO FORMS, because the real 1.4.0 Starting line (run 46381031338) emits int64
+# NANOSECONDS ("maxErrorRetryInterval":90000000000 = the documented 90s) while
+# other places print Go strings ("1m0s"):
+#   - a bare integer is NANOSECONDS: 60000000000 -> 60, 0 -> 0. It must be a whole
+#     number of seconds and at most 15 digits (exact in awk), else ?. A bare 60 is
+#     therefore ? and never 60 seconds: widening "any number is seconds" would turn
+#     60000000000 into 1,900 years and silently invert every age test.
+#   - h/m/s units: 15m, 1m0s, 1h2m3s.
 dur_seconds() {
   case "$1" in ''|*[!0-9hms]*) printf '?'; return ;; esac
+  case "$1" in
+    *[!0-9]*) ;;
+    *) case "${#1}" in 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15) ;; *) printf '?'; return ;; esac
+       printf '%s' "$1" | awk '{ if ($0 % 1000000000 == 0) printf "%d\n", $0 / 1000000000; else print "?" }'
+       return ;;
+  esac
   printf '%s' "$1" | awk '{ s=$0; t=0; ok=1
     while (length(s)>0) { if (match(s,/^[0-9]+[hms]/)) { v=substr(s,1,RLENGTH-1)+0; u=substr(s,RLENGTH,1); t+=v*(u=="h"?3600:(u=="m"?60:1)); s=substr(s,RLENGTH+1) } else { ok=0; break } }
     if (ok) print t; else print "?" }'
@@ -336,6 +388,33 @@ esc_judge() {
     return
   fi
   printf 'VOID:capture-not-readable'
+}
+
+# bound_gate <requested> <starting-values, one per line> -> PROCEED:<note> | VOID:<reason>
+# THE PRECONDITION OF THE WHOLE ESCALATION READING. See the header: the knob is
+# undocumented upstream, and a typo'd key or an unparseable value is invisible
+# everywhere except the Starting line. Compared in SECONDS, so 60s == 1m0s.
+# `requested` empty means "left unset", for which the only honest reading is 0s.
+bound_gate() {
+  local req="$1" vals="$2" v s first="" rs
+  vals=$(printf '%s\n' "$vals" | sed '/^$/d')
+  [ -n "$vals" ] || { printf 'VOID:no Starting line carried createOutcomeUnresolvedAfter, so the bound that is in force is UNKNOWN (oasgen < 1.4.0, or the controllers had not logged yet)'; return; }
+  while IFS= read -r v; do
+    s=$(dur_seconds "$v")
+    [ "$s" != "?" ] || { printf 'VOID:Starting printed createOutcomeUnresolvedAfter=%s, which is not a plain h/m/s duration; the bound in force cannot be compared' "$v"; return; }
+    if [ -z "$first" ]; then first="$s"
+    elif [ "$s" != "$first" ]; then printf 'VOID:controllers disagree on createOutcomeUnresolvedAfter (%ss vs %ss), so no single bound is in force' "$first" "$s"; return; fi
+  done <<<"$vals"
+  v=$(printf '%s\n' "$vals" | sed -n '1p')
+  if [ -z "$req" ]; then
+    if [ "$first" = 0 ]; then printf 'PROCEED:requested nothing; Starting reads %s -> 0s means TAKE THE DEFAULT (%ss). That is correct and is NOT a finding' "$v" "$ESC_DEFAULT_BOUND"
+    else printf 'VOID:requested NO bound but Starting reads %s; something else set it, so the bound is not the one this run was asked to test' "$v"; fi
+    return
+  fi
+  rs=$(dur_seconds "$req")
+  [ "$rs" != "?" ] || { printf 'VOID:the requested bound %s is not a plain h/m/s duration, so it cannot be compared with what Starting read' "$req"; return; }
+  if [ "$rs" = "$first" ]; then printf 'PROCEED:requested %s, Starting reads %s (equal in seconds: %s)' "$req" "$v" "$rs"
+  else printf 'VOID:BOUND NOT DELIVERED. Requested %s but Starting reads %s. A typo in the env key or an unparseable value silently yields the 15m default; any escalation reading at this window would be a clean negative that means NOTHING' "$req" "$v"; fi
 }
 
 # verdict <token>... -> "<rc> <labels>". Findings are separate: a stray 0 is not
@@ -556,6 +635,63 @@ self_test() {
   t "judge: marked, nothing, capture unreadable -> VOID even past the bound" VOID:capture-not-readable "$(esc_judge true 0 0 0 0 1 past)"
   t "judge: marker unreadable -> VOID" VOID:marker-unreadable "$(esc_judge '?' 0 0 0 1 1 past)"
 
+  # THE DELIVERY GATE. requested vs what Starting.'s createOutcomeUnresolvedAfter reads.
+  t "gate: requested 60s, Starting reads 60s -> PROCEED" PROCEED "$(bound_gate 60s 60s | cut -d: -f1)"
+  t "gate: requested 60s, Starting reads 1m0s (Go formatting) -> PROCEED" PROCEED "$(bound_gate 60s 1m0s | cut -d: -f1)"
+  t "gate: requested 60s, Starting reads 15m0s -> VOID (the typo / parse-error path)" VOID "$(bound_gate 60s 15m0s | cut -d: -f1)"
+  t "gate: that VOID says the bound was NOT DELIVERED" 1 "$(bound_gate 60s 15m0s | grep -c 'BOUND NOT DELIVERED' || true)"
+  t "gate: requested empty, Starting reads 0s -> PROCEED, 0s = take the default, not a finding" PROCEED "$(bound_gate '' 0s | cut -d: -f1)"
+  t "gate: ... and the note records that 0s means TAKE THE DEFAULT" 1 "$(bound_gate '' 0s | grep -c 'TAKE THE DEFAULT' || true)"
+  t "gate: requested empty, Starting reads 5m -> VOID (something else set it)" VOID "$(bound_gate '' 5m | cut -d: -f1)"
+  t "gate: no Starting value at all -> VOID, never PROCEED" VOID "$(bound_gate 60s '' | cut -d: -f1)"
+  t "gate: no Starting value and nothing requested -> VOID too" VOID "$(bound_gate '' '' | cut -d: -f1)"
+  t "gate: controllers disagree -> VOID" VOID "$(bound_gate 60s $'60s\n15m0s' | cut -d: -f1)"
+  t "gate: all controllers agree -> PROCEED" PROCEED "$(bound_gate 60s $'60s\n1m0s' | cut -d: -f1)"
+  t "gate: unparseable Starting value -> VOID" VOID "$(bound_gate 60s '1.5s' | cut -d: -f1)"
+  t "gate: unparseable requested value -> VOID" VOID "$(bound_gate sixty 60s | cut -d: -f1)"
+
+  # THE REAL 1.4.0 SHAPE (run 46381031338): Starting.'s durations are int64
+  # NANOSECONDS, e.g. "maxErrorRetryInterval":90000000000 (= the documented 90s).
+  # A fixture that can only say "0s" cannot express this, so these use it verbatim.
+  local REAL0 REAL60
+  REAL0='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":0,"maxErrorRetryInterval":90000000000,"minErrorRetryInterval":1000000000,"workers":5,"otelExportInterval":30000000000}'
+  REAL60='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":60000000000,"maxErrorRetryInterval":90000000000,"minErrorRetryInterval":1000000000,"workers":5,"otelExportInterval":30000000000}'
+  t "real: Starting reads the bare integer 0" 0 "$(starting_values "$REAL0")"
+  t "real: Starting reads 60000000000" 60000000000 "$(starting_values "$REAL60")"
+  t "real: the sibling 90000000000 is the documented 90s (unit proof)" 90 "$(dur_seconds "$(kv maxErrorRetryInterval "$REAL60")")"
+  t "dur: bare 0 is 0 seconds" 0 "$(dur_seconds 0)"
+  t "dur: 60000000000 ns is 60 seconds, NOT 60000000000" 60 "$(dur_seconds 60000000000)"
+  t "dur: 900000000000 ns is 900 seconds" 900 "$(dur_seconds 900000000000)"
+  t "dur: a bare integer that is not whole seconds is ?, not rounded" '?' "$(dur_seconds 1500000000)"
+  t "dur: a bare small integer (60) is ?, never 60 seconds" '?' "$(dur_seconds 60)"
+  t "dur: an absurdly long integer is ?" '?' "$(dur_seconds 99999999999999999999)"
+  t "dur: Go string form still parses" 60 "$(dur_seconds 1m0s)"
+  t "bound: real 0 takes the default" 900 "$(esc_bound "$(starting_values "$REAL0")")"
+  t "bound: real 60000000000 is 60" 60 "$(esc_bound "$(starting_values "$REAL60")")"
+  t "age: real 0 bound, 1301s old marker is past (the run that VOIDed)" past "$(esc_age_class 1301 "$(esc_bound "$(starting_values "$REAL0")")")"
+  t "gate: requested 60s, real Starting 60000000000 -> PROCEED" PROCEED "$(bound_gate 60s "$(starting_values "$REAL60")" | cut -d: -f1)"
+  t "gate: requested 60s, real Starting 0 -> VOID not delivered" VOID "$(bound_gate 60s "$(starting_values "$REAL0")" | cut -d: -f1)"
+  t "gate: requested 60s, real Starting 900000000000 -> VOID not delivered" VOID "$(bound_gate 60s 900000000000 | cut -d: -f1)"
+  t "gate: requested empty, real Starting 0 -> PROCEED, take the default" PROCEED "$(bound_gate '' "$(starting_values "$REAL0")" | cut -d: -f1)"
+  t "gate: requested empty, real Starting 60000000000 -> VOID" VOID "$(bound_gate '' "$(starting_values "$REAL60")" | cut -d: -f1)"
+  t "gate: mixed forms agree (60000000000 and 1m0s) -> PROCEED" PROCEED "$(bound_gate 60s $'60000000000\n1m0s' | cut -d: -f1)"
+
+  # BOTH REPRESENTATIONS, per upstream source at 1.4.0: Starting. logs the raw
+  # time.Duration (int64 NANOSECONDS), the escalation line calls .String().
+  t "both: 0 (Starting., ns) -> 0 -> esc_bound takes the default" "0 900" "$(dur_seconds 0) $(esc_bound 0)"
+  t "both: 60000000000 (Starting., ns) -> 60" 60 "$(dur_seconds 60000000000)"
+  t "both: 120000000000 (Starting., ns) -> 120" 120 "$(dur_seconds 120000000000)"
+  t "both: 900000000000 (Starting., ns) -> 900" 900 "$(dur_seconds 900000000000)"
+  t "both: 15m0s (escalation line, string) -> 900" 900 "$(dur_seconds 15m0s)"
+  t "both: 60s (string) -> 60" 60 "$(dur_seconds 60s)"
+  t "both: 60000000000 is not 60000000000 seconds (silent age-test inversion)" 1 \
+    "$([ "$(dur_seconds 60000000000)" -lt 1000 ] && echo 1 || echo 0)"
+  t "both: the escalation line's bound=15m0s is read as 900s by the same parser" 900 "$(dur_seconds "$(kv bound "$LJ")")"
+  t "both: a nanosecond bound=900000000000 on the escalation line also reads 900s (future .String() removal)" 900 \
+    "$(dur_seconds "$(kv bound '{"message":"CreateOutcomeUnresolved","name":"og-probe-instance","pendingAge":"16m","bound":900000000000}')")"
+  t "both: gate compares a ns Starting value with a string request, and the reverse" "PROCEED PROCEED" \
+    "$(bound_gate 15m 900000000000 | cut -d: -f1) $(bound_gate 900000000000 15m0s | cut -d: -f1)"
+
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
   t "one ZERO fails, labelled LITERAL-ZERO" "1 LITERAL-ZERO(1)" "$(verdict ABSENT ZERO ABSENT)"
@@ -634,6 +770,28 @@ while IFS= read -r k; do
   wait_for "generated CRD for ${k}Configuration" 60 5 _crd_kind "${k}Configuration" || void "CRD for ${k}Configuration never appeared."
 done < <(kinds)
 ok "every Kind and Configuration CRD is served"
+
+# THE DELIVERY GATE, before any object is created and so before the window can be
+# trusted. It READS the bound out of the controllers' Starting lines and compares
+# it with what was asked for; it never echoes what was requested.
+REQ_BOUND="${PROBE_REQUESTED_BOUND:-}"
+collect_starting() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    starting_values "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
+  done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+}
+# shellcheck disable=SC2329  # invoked indirectly, as wait_for's "$@"
+_starting_seen() { [ -n "$(collect_starting)" ]; }
+wait_for "a Starting line carrying createOutcomeUnresolvedAfter" 36 5 _starting_seen || true
+say "delivery gate: does Starting.'s createOutcomeUnresolvedAfter equal the requested bound (${REQ_BOUND:-<unset>})"
+gate=$(bound_gate "$REQ_BOUND" "$(collect_starting)")
+printf '  requested=%s  gate: %s\n' "${REQ_BOUND:-<unset>}" "$gate"
+case "$gate" in
+  PROCEED:*) ok "bound delivered as requested (read from the Starting line, not echoed)" ;;
+  *) void "${gate#VOID:} -- nothing was measured, and this is NOT 'the reason did not fire'." ;;
+esac
 
 say "creating REAL objects (no --dry-run) against the unroutable endpoint"
 K -n "$NS" create secret generic og-probe-token --from-literal=token=placeholder --dry-run=client -o yaml \
@@ -720,8 +878,8 @@ if [ -z "$START_VAL" ]; then
   ESC_TOK+=("VOID:no-starting-line")
 else
   case "$START_VAL" in
-    0s) printf '  createOutcomeUnresolvedAfter=0s  -> 0s means TAKE THE DEFAULT (%ss). This is correct and is NOT a misconfiguration or a finding.\n' "$ESC_DEFAULT_BOUND" ;;
-    *)  printf '  createOutcomeUnresolvedAfter=%s  -> explicit bound, not the default\n' "$START_VAL" ;;
+    0|0s) printf '  createOutcomeUnresolvedAfter=%s  -> 0 (the 1.4.0 log emits nanoseconds; 0s in string form) means TAKE THE DEFAULT (%ss). This is correct and is NOT a misconfiguration or a finding.\n' "$START_VAL" "$ESC_DEFAULT_BOUND" ;;
+    *)  printf '  createOutcomeUnresolvedAfter=%s  -> explicit bound of %ss, not the default\n' "$START_VAL" "$(dur_seconds "$START_VAL")" ;;
   esac
   [ "$START_DISTINCT" -le 1 ] || printf '  note: %s different createOutcomeUnresolvedAfter values across controllers; the first is used for the bound\n' "$START_DISTINCT"
 fi
@@ -802,9 +960,10 @@ if [ "$esc_f" -gt 0 ]; then esc_rc=4; elif [ "$esc_v" -gt 0 ]; then esc_rc=3; el
 # A window too short for the escalation to be POSSIBLE is declared, printed as VOID,
 # and kept out of the exit code: the status arm's result must stay comparable with
 # earlier runs. It is never read as "did not fire". Findings still count.
-if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK )) ]; then
-  printf '\033[33mESCALATION NOT ASSESSED: PROBE_WINDOW=%s < %s (default bound + one resync + slack). VOID by design for this window; it does not change the exit code and is NOT "did not fire". Dispatch with window >= 1300 to measure it.\033[0m\n' \
-    "$WINDOW" "$(( ESC_DEFAULT_BOUND + ESC_RESYNC + ESC_SLACK ))" >&2
+EB=$BOUND; [ "$EB" != "?" ] || EB=$ESC_DEFAULT_BOUND
+if [ "$esc_rc" -eq 3 ] && [ "$WINDOW" -lt $(( EB + ESC_RESYNC + ESC_SLACK )) ]; then
+  printf '\033[33mESCALATION NOT ASSESSED: PROBE_WINDOW=%s < %s (bound %ss in force + one resync + slack). VOID by design for this window; it does not change the exit code and is NOT "did not fire". Set a short bound (unresolved_after=60s) or dispatch with a longer window to measure it.\033[0m\n' \
+    "$WINDOW" "$(( EB + ESC_RESYNC + ESC_SLACK ))" "$EB" >&2
   esc_rc=0; esc_short=1
 else esc_short=0; fi
 case "$esc_rc" in
