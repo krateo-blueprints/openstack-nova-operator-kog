@@ -47,8 +47,9 @@ The criteria in this document were resent by `acmp` after the
 verbatim from this session's own message, and an earlier draft of this page read that
 quoted text as `acmp`'s voice. That draft misattributed item 6 (the "Provenance is not
 agreement" phrase, the withdrawal of the second pull-back, and the split being the
-durable part) to `acmp` before it was corrected on review. This page keeps the
-correction on record on purpose.
+durable part) to `acmp`. `acmp`, the author of #92 and the session that resent the criteria, then
+reviewed the page and identified the four reversals; this version reflects their
+correction. This page keeps the correction on record on purpose.
 
 ## The criteria
 
