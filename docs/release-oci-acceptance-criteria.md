@@ -34,17 +34,17 @@ the author told us. A separate review is in flight and is not referenced here.
   `openstack-nova-provider-kog` session's: "I withdrew the second pull-back as adding
   nothing to provenance, and kept the assertion, which is cheaper than a pull."
 - Criterion 4 shipped in #92 as `auto` rather than the literal `true` the criterion
-  asked for. The `auto` shape was this session's own recommendation in the same message:
+  asked for. The `auto` shape was the `openstack-nova-provider-kog` session's own recommendation in the same message:
   "make the input three-valued - auto | true | false, default auto."
 - `acmp`'s part is narrow: they noted that #92 shipped the `auto` recommendation rather
-  than criterion 4's literal `true`, and they resent the criteria after this session
+  than criterion 4's literal `true`, and they resent the criteria after the `openstack-nova-provider-kog` session
   failed to record them.
 
 ### Correction note
 
 The criteria in this document were resent by `acmp` after the
 `openstack-nova-provider-kog` session failed to record them. They were quoted back
-verbatim from this session's own message, and an earlier draft of this page read that
+verbatim from the `openstack-nova-provider-kog` session's own message, and an earlier draft of this page read that
 quoted text as `acmp`'s voice. That draft misattributed item 6 (the "Provenance is not
 agreement" phrase, the withdrawal of the second pull-back, and the split being the
 durable part) to `acmp`. `acmp`, the author of #92 and the session that resent the criteria, then
@@ -82,7 +82,7 @@ artifact, not by the job's conclusion.
 
 - **Criterion as written:** `dry_run` defaults to the literal `true`.
 - **What shipped in #92:** `auto` (event-based: a tag push publishes, a dispatch
-  rehearses). This followed this session's own later recommendation in the same
+  rehearses). This followed the `openstack-nova-provider-kog` session's own later recommendation in the same
   message, which `acmp` noted.
 
 ### 5. Preflight-before-push does need an assertion
