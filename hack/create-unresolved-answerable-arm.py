@@ -1,0 +1,1047 @@
+#!/usr/bin/env python3
+"""The create-unresolved-on-an-ANSWERABLE-kind arm.
+
+WHY IT EXISTS. hack/probe-observed-generation.sh carries a must-be-absent reading (#339):
+if any "and never will" log line names an existence-ANSWERABLE kind, that is a FINDING --
+the check that upstream oasgen's permanent-unanswerable marking has not become too broad.
+For an answerable kind to produce such a line THREE things must hold at once:
+
+  (1) the krateo.io/external-create-pending marker is on the CR
+        unstructured-runtime worker.go:811  `if meta.ExternalCreateIncomplete(el)` wraps
+        EVERYTHING from :812 on (the existence check, the :920 unanswerable early return and
+        the :947 escalation); meta.go:307-313 returns false when pending.IsZero().
+  (2) an observe error
+  (3) IsExistenceUnanswerable(obsErr) is true
+        upstream's fix makes this FALSE for answerable kinds; that is what the reading tests.
+
+In this chart's only existing configuration (every kind against the unroutable
+https://nova.invalid) condition (1) is ALSO false for the one answerable kind, because it
+fails at Observe so no create is ever attempted and no marker is ever set. MEASURED, run
+46427913993, oasgen 1.5.1:
+    ComputeVolumeAttachment/og-probe-computevolumeattachment
+        marker=FALSE  markerAge=?  readyReason=ObserveFailed  msgClass=other
+So the #339 reading reports PASS whether or not upstream's fix is right: its pass is pinned
+by construction. (Cites above are peer-reported from upstream's tree, NOT re-read here.)
+
+THIS ARM puts ComputeVolumeAttachment into the marked-and-past-bound state against a
+RESPONDING endpoint, so the :947 escalation is actually reachable and the must-be-absent
+reading becomes falsifiable.
+
+THE CREATE IS ANSWERED 202 WITH NO BODY (a decision, not a default). A 202 with no body is a
+COMPLETED response that carries no identifier: the create outcome cannot be resolved into one,
+which is the genuine "create outcome unknown" shape the marker exists for, and it is real Nova
+behaviour for some operations. An accept-then-timeout would instead leave the request IN
+FLIGHT and produce a TRANSPORT failure, a different condition.
+
+ARMS
+  subject  ComputeVolumeAttachment, create answered 202 + empty body, GET answers 404.
+           MEASUREMENT, not pass/fail: does the :947 escalation fire on an answerable kind
+           with a configured bound?
+  control  the same kind, create answered 201 + a resolvable identifier, GET then answers 200.
+           Must show NO marker and NO escalation: it proves the subject's marker came from the
+           ambiguous create and not from the kind.
+
+VERDICT VOCABULARY, four words, never conflated:
+  VOID      nothing was measured (configuration did not produce the state, bound not delivered,
+            window short, stand-in saw nothing, unreadable input). NEVER "did not fire".
+  PASS      the control held.
+  MEASURED  the subject's escalation fired exactly once as a Warning event + Info line.
+  FINDING   a prediction was contradicted: over-broad marking ("and never will" on an
+            answerable kind), not fired past the bound with the "checked again on every
+            resync" message, duplicate / log-without-event / event-without-log /
+            non-Warning, or a control that was marked or escalated.
+
+TWO UNIT TRAPS, BOTH MEASURED, both handled in dur_seconds():
+  - createOutcomeUnresolvedAfter=0 means the 15-MINUTE DEFAULT, not "disabled". A zero read back
+    is VOID (bound not delivered), never "no bound".
+  - The controller's `Starting.` line emits the raw duration as integer NANOSECONDS
+    (60000000000 = 60s; a bare 60 is 60 NANOseconds and is refused), while the escalation line's
+    `bound` field is a duration STRING ("15m0s"). dur_seconds() is a PORT of the function of
+    the same name in hack/probe-observed-generation.sh; the self-test extracts that function
+    from the script and runs it beside this port over a vector, so a drift between them fails.
+
+EXIT CODES of `analyse`: 0 every arm PASS/MEASURED; 1 at least one FINDING (and no VOID);
+2 any VOID (outranks 1); 5 credential literal found in the controller logs; 64 usage.
+
+SUBCOMMANDS
+  mock [--port N]                      the request-logging stand-in; one JSON line per request
+  sample <arm>                         one status sample of the arm's CR (needs kubectl)
+  analyse --mock-log F --samples F --ctl-log F --bound B --window S [--events F]
+  precheck --rendered FILE             the 202 precondition (branches A/B/C), before the cluster
+  window-check <window_s> <bound> [resync_s]   refuse a short window BEFORE the cluster (rc 2)
+  token-gate <ABSENT|UNREADABLE|b64>   the credential gate (exit 0 PROCEED, 2 VOID)
+  --self-test                          offline
+"""
+import base64
+import http.server
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+EXIT_OK, EXIT_FINDING, EXIT_VOID, EXIT_CRED, EXIT_USAGE = 0, 1, 2, 5, 64
+
+GROUP = "nova.openstack.krateo.io"
+NS = "krateo-system"
+PROJ = "p"
+PLACEHOLDER = "placeholder"
+PLACEHOLDER_B64 = base64.b64encode(PLACEHOLDER.encode()).decode()
+SELFCHECK_UA = "cua-arm-selfcheck"
+REASON = "CreateOutcomeUnresolved"
+MARKER = "krateo.io/external-create-pending"
+DEFAULT_RESYNC_S = 180      # only the PRE-CLUSTER window check uses this; analysis reads Starting.
+SLACK_S = 60
+MIN_SAMPLES = 8
+
+ARMS = {
+    "subject": dict(cr="cua-subject", srv="srv-subject", vol="vol-subject"),
+    "control": dict(cr="cua-control", srv="srv-control", vol="vol-control"),
+}
+ORDER = ["subject", "control"]
+
+
+# ---------------------------------------------------------------------------
+# DURATIONS. A port of dur_seconds() in hack/probe-observed-generation.sh.
+# ---------------------------------------------------------------------------
+def dur_seconds(v):
+    """-> int seconds, or None if it cannot be read exactly.
+    Bare integer = NANOSECONDS (whole seconds only, at most 15 digits); else h/m/s units."""
+    v = "" if v is None else str(v)
+    if not v or re.search(r"[^0-9hms]", v):
+        return None
+    if v.isdigit():
+        if len(v) > 15:
+            return None
+        n = int(v)
+        return n // 1_000_000_000 if n % 1_000_000_000 == 0 else None
+    t, s = 0, v
+    while s:
+        m = re.match(r"([0-9]+)([hms])", s)
+        if not m:
+            return None
+        t += int(m.group(1)) * {"h": 3600, "m": 60, "s": 1}[m.group(2)]
+        s = s[m.end():]
+    return t
+
+
+def min_window(bound_s, resync_s):
+    return bound_s + resync_s + SLACK_S
+
+
+def kv(line, key):
+    """First value of key in a JSON or logfmt line, else None. JSON is parsed, not grepped."""
+    try:
+        o = json.loads(line)
+        if isinstance(o, dict) and key in o:
+            return str(o[key])
+        if isinstance(o, dict):
+            return None
+    except ValueError:
+        pass
+    m = re.search(r'(?:^|[^A-Za-z0-9_])"?%s"?[:=] *"?([^", }]+)' % re.escape(key), line)
+    return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------------------
+# THE STAND-IN
+# ---------------------------------------------------------------------------
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.created = set()
+
+
+def arm_by_srv(srv):
+    for a, d in ARMS.items():
+        if d["srv"] == srv:
+            return a
+    return ""
+
+
+def respond(method, path, state):
+    """-> (code, obj|None, arm). The subject's create is 202 with NO BODY; its GET is 404.
+    The control's create is 201 with an identifier, and its GET then answers 200."""
+    pre = "/v2.1/%s/servers/" % PROJ
+    p = path.split("?")[0]
+    if not p.startswith(pre):
+        return 404, {"error": "unmatched path"}, ""
+    rest = p[len(pre):]
+    m = re.fullmatch(r"([^/]+)/os-volume_attachments(?:/([^/]+))?", rest)
+    if not m:
+        return 404, {"error": "unmatched path"}, ""
+    srv, vol = m.group(1), m.group(2)
+    arm = arm_by_srv(srv)
+    if not arm:
+        return 404, {"error": "unknown server"}, ""
+    d = ARMS[arm]
+    att = {"volumeAttachment": {"id": d["vol"], "volumeId": d["vol"], "serverId": d["srv"], "device": "/dev/vdb"}}
+    if vol is None and method == "POST":
+        if arm == "subject":
+            return 202, None, arm
+        with state.lock:
+            state.created.add(arm)
+        return 201, att, arm
+    if vol == d["vol"] and method == "GET":
+        with state.lock:
+            have = arm in state.created
+        if have:
+            return 200, att, arm
+        return 404, {"itemNotFound": {"message": "Volume attachment not found", "code": 404}}, arm
+    if vol == d["vol"] and method == "DELETE":
+        with state.lock:
+            had = arm in state.created
+            state.created.discard(arm)
+        return (202, None, arm) if had else (404, {"itemNotFound": {"message": "not found", "code": 404}}, arm)
+    if vol is None and method == "GET":
+        return 200, {"volumeAttachments": []}, arm
+    return 405, {"error": "method"}, arm
+
+
+def make_server(port, host="0.0.0.0", clock=time.time, sink=None):
+    sink = sink or (lambda line: (sys.stdout.write(line + "\n"), sys.stdout.flush()))
+    state = State()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _do(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(n)
+            code, obj, arm = respond(self.command, self.path, state)
+            data = b"" if obj is None else json.dumps(obj).encode()
+            # METHOD, PATH, ARM, CODE, User-Agent only: never a header value, never a body.
+            sink(json.dumps({"ts": clock(), "m": self.command, "p": self.path.split("?")[0], "arm": arm,
+                             "code": code, "ua": self.headers.get("User-Agent", "")}))
+            self.send_response(code)
+            if data:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _do
+
+    srv = http.server.ThreadingHTTPServer((host, port), H)
+    srv.daemon_threads = True
+    return srv
+
+
+# ---------------------------------------------------------------------------
+# READERS
+# ---------------------------------------------------------------------------
+def load_jsonl(path):
+    """-> list of dicts, or None if the file cannot be read (UNREAD, not empty)."""
+    try:
+        f = open(path)
+    except OSError:
+        return None
+    out = []
+    with f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, dict):
+                out.append(o)
+    return out
+
+
+def read_text(path):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def condense(obj):
+    md = obj.get("metadata") or {}
+    ann = md.get("annotations")
+    ann = ann if isinstance(ann, dict) else {}
+    conds = []
+    for c in (obj.get("status") or {}).get("conditions") or []:
+        if isinstance(c, dict):
+            conds.append({"type": c.get("type", ""), "status": c.get("status", ""),
+                          "reason": c.get("reason", ""), "message": str(c.get("message", ""))[:800]})
+    return {"marker": MARKER in ann, "marker_value": str(ann.get(MARKER, "")) if MARKER in ann else None,
+            "conds": conds}
+
+
+def sample_once(arm):
+    plural = "computevolumeattachments"
+    cmd = ["kubectl"] + (["--context", os.environ["KCTX"]] if os.environ.get("KCTX") else []) + \
+          ["-n", NS, "get", "%s.%s" % (plural, GROUP), ARMS[arm]["cr"], "-o", "json"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return {"t": time.time(), "arm": arm, "ok": False, "why": "kubectl rc %d: %s" % (r.returncode, r.stderr.strip()[:200])}
+        d = condense(json.loads(r.stdout))
+        d.update(t=time.time(), arm=arm, ok=True)
+        return d
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return {"t": time.time(), "arm": arm, "ok": False, "why": str(e)[:200]}
+
+
+def cond(sample, typ):
+    for c in sample.get("conds", []):
+        if c["type"] == typ:
+            return c
+    return None
+
+
+def msg_class(m):
+    """-> unanswerable | incomplete | other | unreadable. Both substrings present = other."""
+    if not m or m in ("unreadable", "none"):
+        return "unreadable"
+    u, i = "and never will" in m, "checked again on every resync" in m
+    if u and not i:
+        return "unanswerable"
+    if i and not u:
+        return "incomplete"
+    return "other"
+
+
+def starting_names(ctl_text):
+    """-> sorted deploymentName values of the Starting. lines (the controller names itself)."""
+    names = set()
+    for l in (ctl_text or "").splitlines():
+        if "Starting" in l:
+            n = kv(l, "deploymentName")
+            if n is not None:
+                names.add(n)
+    return sorted(names)
+
+
+def starting_info(ctl_text):
+    """-> (bound values [raw str], resync values [raw str]) from every Starting. line.
+    resyncInterval is integer NANOSECONDS too (180000000000 = 180s); dur_seconds handles both."""
+    bounds, resyncs = [], []
+    for l in (ctl_text or "").splitlines():
+        if "Starting" not in l:
+            continue
+        b = kv(l, "createOutcomeUnresolvedAfter")
+        if b is not None:
+            bounds.append(b)
+        r = kv(l, "resyncInterval")
+        if r is not None:
+            resyncs.append(r)
+    return bounds, resyncs
+
+
+def bound_gate(requested, bounds, resyncs):
+    """-> ('PROCEED', bound_s, resync_s, note) | ('VOID', None, None, why).
+    Both values are compared in SECONDS, and BOTH unit forms are accepted."""
+    req = dur_seconds(requested) if requested else None
+    if req is None:
+        return ("VOID", None, None, "the requested bound %r is not a readable duration (a bare integer is NANOSECONDS, "
+                "so write 60s)" % (requested,))
+    if req == 0:
+        return ("VOID", None, None, "the requested bound is 0, which means the 15-minute DEFAULT and not 'disabled'; "
+                "this arm needs a short bound delivered")
+    if not bounds:
+        return ("VOID", None, None, "no Starting. line carried createOutcomeUnresolvedAfter, so the bound in force is UNKNOWN")
+    secs = []
+    for b in bounds:
+        s = dur_seconds(b)
+        if s is None:
+            return ("VOID", None, None, "Starting. printed createOutcomeUnresolvedAfter=%s, which is not a readable duration" % b)
+        secs.append(s)
+    if len(set(secs)) != 1:
+        return ("VOID", None, None, "the controllers disagree on createOutcomeUnresolvedAfter (%s)" % sorted(set(secs)))
+    if secs[0] == 0:
+        return ("VOID", None, None, "Starting. read the bound back as 0 (%s): that is the 15-minute DEFAULT, NOT 'no bound'; "
+                "the bound was NOT DELIVERED" % bounds[0])
+    if secs[0] != req:
+        return ("VOID", None, None, "BOUND NOT DELIVERED: requested %s (%ds) but Starting. reads %s (%ds)" % (requested, req, bounds[0], secs[0]))
+    rs = [dur_seconds(r) for r in resyncs]
+    if not rs or any(r is None or r <= 0 for r in rs):
+        return ("VOID", None, None, "no readable resyncInterval on a Starting. line, and the arm does not hardcode one")
+    if len(set(rs)) != 1:
+        return ("VOID", None, None, "the controllers disagree on resyncInterval (%s)" % sorted(set(rs)))
+    return ("PROCEED", secs[0], rs[0], "requested %s, Starting. reads %s (equal: %ds); resync %ds" % (requested, bounds[0], secs[0], rs[0]))
+
+
+def esc_lines(ctl_text, cr):
+    pat = re.compile(r"(^|[^A-Za-z0-9-])%s([^A-Za-z0-9-]|$)" % re.escape(cr))
+    return [l for l in (ctl_text or "").splitlines() if REASON in l and "pendingAge" in l and pat.search(l)]
+
+
+def never_will_lines(ctl_text, cr):
+    pat = re.compile(r"(^|[^A-Za-z0-9-])%s([^A-Za-z0-9-]|$)" % re.escape(cr))
+    return [l for l in (ctl_text or "").splitlines() if "and never will" in l and pat.search(l)]
+
+
+def events_for(events_obj, cr):
+    """-> (total, warning, non_warning) for REASON on that CR; counts summed."""
+    tot = w = nw = 0
+    for e in (events_obj or {}).get("items", []) or []:
+        if (e.get("involvedObject") or {}).get("name") == cr and e.get("reason") == REASON:
+            c = e.get("count") or 1
+            tot += c
+            if e.get("type") == "Warning":
+                w += c
+            else:
+                nw += c
+    return tot, w, nw
+
+
+def create_reqs(reqs, arm):
+    return [r for r in reqs if r.get("arm") == arm and r.get("m") == "POST" and str(r.get("p", "")).endswith("/os-volume_attachments")]
+
+
+def judge_subject(reqs, samples, events, ctl, bound_s, resync_s):
+    cr = ARMS["subject"]["cr"]
+    rep = {"arm": "subject", "role": "MEASUREMENT"}
+    cs = create_reqs(reqs, "subject")
+    rep["create_requests"] = len(cs)
+    rep["create_codes"] = sorted({r.get("code") for r in cs})
+    if not cs:
+        rep.update(verdict="VOID", why="the stand-in received ZERO create requests for the subject, so the configuration failed and the create was never answered 202")
+        return rep
+    ok = sorted([s for s in samples if s.get("arm") == "subject" and s.get("ok")], key=lambda s: s["t"])
+    rep["samples_ok"] = len(ok)
+    if len(ok) < MIN_SAMPLES:
+        rep.update(verdict="VOID", why="only %d readable subject status samples (need >= %d)" % (len(ok), MIN_SAMPLES))
+        return rep
+    ans = [c for c in (cond(s, "ExistenceAnswerable") for s in ok) if c]
+    rep["existence_answerable"] = ans[-1]["status"] if ans else "missing"
+    if not ans or ans[-1]["status"] != "True":
+        rep.update(verdict="VOID", why="the subject does not report ExistenceAnswerable=True on the cluster (%s), so it is not the answerable kind this arm is about" % rep["existence_answerable"])
+        return rep
+    marked = [s for s in ok if s.get("marker")]
+    if not marked:
+        rep.update(verdict="VOID", why="the %s marker NEVER appeared on the subject: the configuration failed to produce the marked state. This is NOT 'the escalation did not fire'" % MARKER)
+        return rep
+    first_marked = marked[0]["t"]
+    span = ok[-1]["t"] - first_marked
+    rep["marker_first_seen_s_before_end"] = round(span, 1)
+    need = min_window(bound_s, resync_s)
+    rep["span_needed_s"] = need
+    nlog_lines = esc_lines(ctl, cr) if ctl is not None else None
+    tot, w, nw = events_for(events, cr) if events is not None else (None, None, None)
+    rep["escalation_log_lines"] = "UNREAD" if nlog_lines is None else len(nlog_lines)
+    rep["escalation_events"] = "UNREAD" if tot is None else tot
+    if nlog_lines is None or tot is None:
+        rep.update(verdict="VOID", why="the controller log or the events were unreadable, so 'fired' and 'did not fire' are both unanswerable")
+        return rep
+    fired = len(nlog_lines) > 0 or tot > 0
+    if not fired and span < need:
+        rep.update(verdict="VOID", why="marker visible for only %.0fs, less than bound + one resync + slack (%ds): window too short. This is NOT 'did not fire'" % (span, need))
+        return rep
+    rc_seen = any((cond(s, "Ready") or {}).get("reason") == REASON for s in ok)
+    rep["ready_reason_seen"] = rc_seen
+    if fired:
+        for l in nlog_lines:
+            b = kv(l, "bound")
+            bs = dur_seconds(b) if b is not None else None
+            if b is not None and bs != bound_s:
+                rep.update(verdict="VOID", why="the escalation line's bound %r (string form, %s s) is not the configured bound (%ds): the bound in force differs" % (b, bs, bound_s))
+                return rep
+        if len(nlog_lines) > 1 or tot > 1:
+            rep.update(verdict="FINDING", why="DUPLICATE escalation (log=%d, events=%d)" % (len(nlog_lines), tot))
+        elif nw > 0:
+            rep.update(verdict="FINDING", why="EVENT-NOT-WARNING (%d)" % nw)
+        elif len(nlog_lines) == 1 and tot == 0:
+            rep.update(verdict="FINDING", why="LOG-WITHOUT-EVENT")
+        elif len(nlog_lines) == 0 and tot == 1:
+            rep.update(verdict="FINDING", why="EVENT-WITHOUT-LOG")
+        else:
+            rep.update(verdict="MEASURED", why="the escalation FIRED on an answerable kind with a configured bound (%ds): 1 Info line, 1 Warning event, condition reason %s %s. First observation of this; a measurement, not a pass" % (
+                bound_s, REASON, "seen" if rc_seen else "NOT SEEN in the samples (sampling cadence can miss it)"))
+        return rep
+    last = [(cond(s, "Ready") or {}).get("message", "") for s in ok if cond(s, "Ready")]
+    mc = msg_class(last[-1] if last else "")
+    rep["ready_message_class"] = mc
+    nw_lines = len(never_will_lines(ctl, cr))
+    rep["never_will_log_lines"] = nw_lines
+    if mc == "unanswerable":
+        rep.update(verdict="FINDING", why="OVER-BROAD MARKING: the escalation did not fire and the Ready message says 'and never will' on a kind that reports ExistenceAnswerable=True (%d such log line(s)). This is the defect #339's must-be-absent reading could not reach" % nw_lines)
+    elif mc == "incomplete":
+        rep.update(verdict="FINDING", why="NOT FIRED PAST THE BOUND: marker visible %.0fs (>= %ds) and the message says 'checked again on every resync', where the escalation is reachable" % (span, need))
+    else:
+        rep.update(verdict="VOID", why="did not fire and the condition message is unrecognised (%s): neither branch can be named" % mc)
+    return rep
+
+
+def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
+    cr = ARMS["control"]["cr"]
+    rep = {"arm": "control", "role": "CONTROL"}
+    cs = create_reqs(reqs, "control")
+    rep["create_requests"] = len(cs)
+    if not cs:
+        rep.update(verdict="VOID", why="the stand-in received ZERO create requests for the control, so 'no marker' proves nothing")
+        return rep
+    if not any(r.get("code") == 201 for r in cs):
+        rep.update(verdict="VOID", why="no control create was answered 201 (codes %s), so the outcome was never resolvable" % sorted({r.get("code") for r in cs}))
+        return rep
+    ok = sorted([s for s in samples if s.get("arm") == "control" and s.get("ok")], key=lambda s: s["t"])
+    rep["samples_ok"] = len(ok)
+    if len(ok) < MIN_SAMPLES:
+        rep.update(verdict="VOID", why="only %d readable control status samples (need >= %d)" % (len(ok), MIN_SAMPLES))
+        return rep
+    span = ok[-1]["t"] - ok[0]["t"]
+    need = min_window(bound_s, resync_s)
+    if span < need:
+        rep.update(verdict="VOID", why="the control was watched for %.0fs, less than bound + resync + slack (%ds): too short to say 'quiet'" % (span, need))
+        return rep
+    if ctl is None or events is None:
+        rep.update(verdict="VOID", why="the controller log or events were unreadable")
+        return rep
+    nlog = len(esc_lines(ctl, cr))
+    tot, _, _ = events_for(events, cr)
+    marked = any(s.get("marker") for s in ok)
+    rep.update(marker_seen=marked, escalation_log_lines=nlog, escalation_events=tot)
+    if marked:
+        rep.update(verdict="FINDING", why="the CONTROL carries the %s marker although its create was answered 201 with an identifier: the marker is not specific to the ambiguous create, so the subject's marker proves nothing" % MARKER)
+    elif nlog or tot:
+        rep.update(verdict="FINDING", why="UNMARKED CR ESCALATED (log=%d, events=%d)" % (nlog, tot))
+    else:
+        rep.update(verdict="PASS", why="no marker and no escalation over %.0fs after a resolvable 201 create" % span)
+    return rep
+
+
+def analyse(reqs, samples, events_obj, ctl, requested, window_s):
+    """-> (report, rc). Any of reqs/samples/ctl None means UNREAD."""
+    rep = {"arms": [], "notes": []}
+    if reqs is None or samples is None:
+        rep["verdict"] = "VOID"
+        rep["why"] = "the stand-in log or the samples were unreadable"
+        return rep, EXIT_VOID
+    own = [r for r in reqs if r.get("ua") == SELFCHECK_UA]
+    reqs = [r for r in reqs if r.get("ua") != SELFCHECK_UA]
+    if own:
+        rep["notes"].append("%d of the stand-in's own reachability-check request(s) excluded" % len(own))
+    if not reqs:
+        rep["verdict"] = "VOID"
+        rep["why"] = "the stand-in received ZERO requests from the controller: the instrument was never reached"
+        return rep, EXIT_VOID
+    if ctl is None:
+        rep["verdict"] = "VOID"
+        rep["why"] = "no controller log, so the bound delivered cannot be read back from Starting."
+        return rep, EXIT_VOID
+    names = starting_names(ctl)
+    rep["controllers"] = names
+    if len(names) != 1 or not re.search(r"volume-?attachment", names[0], re.I):
+        rep["verdict"] = "VOID"
+        rep["why"] = "the Starting. deploymentName values are %s: exactly one volume-attachment controller was expected, so the log may be another deployment's" % names
+        return rep, EXIT_VOID
+    bounds, resyncs = starting_info(ctl)
+    st, bound_s, resync_s, note = bound_gate(requested, bounds, resyncs)
+    rep["bound_gate"] = "%s: %s" % (st, note)
+    if st != "PROCEED":
+        rep["verdict"] = "VOID"
+        rep["why"] = note
+        return rep, EXIT_VOID
+    rep["bound_s"], rep["resync_s"] = bound_s, resync_s
+    try:
+        w = int(window_s)
+    except (TypeError, ValueError):
+        w = -1
+    if w < min_window(bound_s, resync_s):
+        rep["verdict"] = "VOID"
+        rep["why"] = "window %ss is shorter than bound + one resync + slack (%ds)" % (window_s, min_window(bound_s, resync_s))
+        return rep, EXIT_VOID
+    for fn in (judge_subject, judge_control):
+        rep["arms"].append(fn(reqs, samples, events_obj, ctl, bound_s, resync_s))
+    cred = sum(1 for l in ctl.splitlines() if PLACEHOLDER in l)
+    rep["credential_literal_lines"] = cred
+    vs = [a["verdict"] for a in rep["arms"]]
+    if cred:
+        rep["verdict"] = "CREDENTIAL-FINDING"
+        return rep, EXIT_CRED
+    if "VOID" in vs:
+        rep["verdict"] = "VOID"
+        return rep, EXIT_VOID
+    if "FINDING" in vs:
+        rep["verdict"] = "FINDING"
+        return rep, EXIT_FINDING
+    rep["verdict"] = "OK"
+    return rep, EXIT_OK
+
+
+def print_report(rep):
+    print("bound gate:", rep.get("bound_gate", "n/a"))
+    for n in rep.get("notes", []):
+        print("note:", n)
+    if not rep["arms"]:
+        print("VOID/ABORT:", rep.get("why"))
+    for a in rep["arms"]:
+        print("%-8s %-9s %s" % (a["arm"], a["verdict"], a["why"]))
+        print("         detail:", json.dumps({k: v for k, v in a.items() if k not in ("arm", "verdict", "why")}, sort_keys=True))
+    print("OVERALL: %s" % rep.get("verdict"))
+
+
+def token_gate(state):
+    if state == "UNREADABLE":
+        return EXIT_VOID, "VOID: the token Secret could not be read, so it cannot be shown to be the placeholder. Nothing was created."
+    if state == "ABSENT":
+        return EXIT_OK, "PROCEED: no token Secret exists; this arm creates it as the placeholder"
+    if state == PLACEHOLDER_B64:
+        return EXIT_OK, "PROCEED: the token Secret is exactly the placeholder"
+    return EXIT_VOID, "VOID: the token Secret is NOT the placeholder. Refusing: this arm is credential-free. Nothing was created."
+
+
+# ---------------------------------------------------------------------------
+# THE 202 PRECONDITION. A 202 is only the "outcome unresolved" input if OUR document leaves it
+# undeclared. HasValidStatusCode is an EXACT MATCH against the OAS-declared 2xx codes merged with
+# the verb's successCodes (peer-reported: validators.go:139-146, builder.go:38), not a 2xx range.
+#   A (wanted)  202 declared nowhere -> unexpected status -> the call errors -> outcome unresolved,
+#               marker stays, :811 true, :920 false (answerable), :947 reached.
+#   B (silent)  202 declared on create / in successCodes -> a SUCCESS with no body
+#               (restResources.go:2036) -> create-succeeded stamped -> :811 never opens.
+#   C (silent)  create verb declares async config -> a 202 is an operation handle and existence
+#               reports "async operation still in flight" (exists.go:131), returning at
+#               worker.go:872 before :920 and :947.
+# Both B and C look exactly like "the escalation did not fire", so they are asserted away BEFORE
+# any cluster exists, from the artifacts (the OAS document, the rendered RestDefinition), never
+# from the stand-in, which is what we control rather than what decides.
+# ---------------------------------------------------------------------------
+def _walk_keys(o, pred):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if pred(str(k)) or _walk_keys(v, pred):
+                return True
+    elif isinstance(o, list):
+        return any(_walk_keys(x, pred) for x in o)
+    return False
+
+
+def declared_codes(oas, method, path):
+    op = ((oas.get("paths") or {}).get(path) or {}).get(method.lower())
+    if not isinstance(op, dict):
+        return None
+    return {str(k) for k in (op.get("responses") or {})}
+
+
+def declares_202(codes):
+    return "202" in codes or "2XX" in {c.upper() for c in codes}
+
+
+def verb_of(rd, action):
+    for v in ((rd.get("spec") or {}).get("resource") or {}).get("verbsDescription") or []:
+        if isinstance(v, dict) and v.get("action") == action:
+            return v
+    return None
+
+
+def precheck(oas, rd):
+    """-> (rc, [lines]). VOID reasons are distinct so a reader knows which branch they are in."""
+    out, void = [], []
+    cv, dv = verb_of(rd, "create"), verb_of(rd, "delete")
+    if cv is None or dv is None:
+        return EXIT_VOID, ["void:verb-missing -- the RestDefinition has no create and/or delete verb to read"]
+    cc = declared_codes(oas, cv.get("method", ""), cv.get("path", ""))
+    dc = declared_codes(oas, dv.get("method", ""), dv.get("path", ""))
+    if cc is None or dc is None:
+        return EXIT_VOID, ["void:operation-not-in-document -- create/delete %s %s / %s %s is not an operation of the OAS document" % (
+            cv.get("method"), cv.get("path"), dv.get("method"), dv.get("path"))]
+    out.append("create %s %s declares %s; delete %s %s declares %s" % (cv.get("method"), cv.get("path"), sorted(cc), dv.get("method"), dv.get("path"), sorted(dc)))
+    # The control that makes an "absent" reading a reading: the detector must SEE a 202 on the
+    # delete operation of this same document, or it is a parser that cannot see 202.
+    if not declares_202(dc):
+        void.append("void:detector-not-validated -- the delete operation declares no 202 in this document, so the detector has no positive control here and 'absent on create' would be unreadable")
+    if declares_202(cc):
+        void.append("void:create-declares-202 -- branch B: a declared 202 is a SUCCESS with no body, the create would be stamped succeeded and no marker would be set")
+    sc = cv.get("successCodes")
+    if sc is not None and any(str(x) in ("202", "2XX") for x in (sc if isinstance(sc, list) else [sc])):
+        void.append("void:successCodes-lists-202 -- branch B again, by the verb's successCodes")
+    if _walk_keys(cv, lambda k: "async" in k.lower()):
+        void.append("void:create-is-async -- branch C: the create verb declares async config, so a 202 is an operation handle and existence returns at worker.go:872 before :920 and :947")
+    if void:
+        return EXIT_VOID, out + void
+    out.append("precheck OK: 202 is undeclared on create (branch A), successCodes does not list it, the create verb is not async; the detector saw 202 on delete")
+    return EXIT_OK, out
+
+
+def render_docs(text):
+    """Every document of a helm render or a `kubectl get -o yaml` List, flattened."""
+    import yaml
+    for d in yaml.safe_load_all(text):
+        if isinstance(d, dict) and d.get("kind") == "List":
+            for i in d.get("items") or []:
+                yield i
+        else:
+            yield d
+
+
+def load_rd_from_render(text, suffix="-volume-attachment"):
+    for d in render_docs(text):
+        if isinstance(d, dict) and d.get("kind") == "RestDefinition" and str((d.get("metadata") or {}).get("name", "")).endswith(suffix):
+            return d
+    return None
+
+
+# ---------------------------------------------------------------------------
+# SELF-TEST
+# ---------------------------------------------------------------------------
+def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj_fire=True, subj_events=1,
+             subj_log=1, ev_type="Warning", subj_create=202, ctl_create=True, start_bound="60000000000",
+             esc_bound="1m0s", answerable="True", ctl_marker=False, ctl_escalated=False, extra_ctl="", resync="180000000000", dname="nova-cua-volume-attachment-controller",
+             requested="60s", window="600", subj_creates=1, n=40, step=15):
+    t0 = 1_000_000.0
+    reqs = []
+    for i in range(subj_creates):
+        reqs.append({"ts": t0 + 5 + i, "m": "POST", "p": "/v2.1/p/servers/srv-subject/os-volume_attachments", "arm": "subject", "code": subj_create, "ua": "ctl"})
+    reqs.append({"ts": t0 + 6, "m": "GET", "p": "/v2.1/p/servers/srv-subject/os-volume_attachments/vol-subject", "arm": "subject", "code": 404, "ua": "ctl"})
+    if ctl_create:
+        reqs.append({"ts": t0 + 5, "m": "POST", "p": "/v2.1/p/servers/srv-control/os-volume_attachments", "arm": "control", "code": 201, "ua": "ctl"})
+    samples = []
+    for i in range(n):
+        t = t0 + 10 + i * step
+        s = {"t": t, "arm": "subject", "ok": True, "marker": subj_marker and i >= 1, "marker_value": "x",
+             "conds": [{"type": "ExistenceAnswerable", "status": answerable, "reason": "ExistenceAnswerable", "message": ""},
+                       {"type": "Ready", "status": "False", "reason": REASON if (subj_fire and t > t0 + 10 + 60 + 180) else "CreateOutcomeUnknown",
+                        "message": subj_msg}]}
+        samples.append(s)
+        samples.append({"t": t, "arm": "control", "ok": True, "marker": ctl_marker, "marker_value": None,
+                        "conds": [{"type": "Ready", "status": "True", "reason": "Available", "message": ""}]})
+    ctl = '{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":%s,"resyncInterval":%s,"deploymentName":"%s","workers":5}\n' % (start_bound, resync, dname)
+    if subj_fire and subj_log:
+        for _ in range(subj_log):
+            ctl += '{"level":"info","message":"%s","name":"cua-subject","pendingSince":"2026-11-30T10:00:00Z","pendingAge":"4m3s","bound":"%s"}\n' % (REASON, esc_bound)
+    if ctl_escalated:
+        ctl += '{"level":"info","message":"%s","name":"cua-control","pendingAge":"4m","bound":"1m0s"}\n' % REASON
+    ctl += extra_ctl
+    items = []
+    if subj_fire and subj_events:
+        items.append({"involvedObject": {"name": "cua-subject"}, "reason": REASON, "type": ev_type, "count": subj_events})
+    if ctl_escalated:
+        items.append({"involvedObject": {"name": "cua-control"}, "reason": REASON, "type": "Warning", "count": 1})
+    return reqs, samples, {"items": items}, ctl, requested, window
+
+
+def self_test():
+    fails = []
+    n = [0]
+
+    def t(name, want, got):
+        n[0] += 1
+        ok = want == got
+        print("  %s  %s%s" % ("ok " if ok else "BAD", name, "" if ok else "   want=%r got=%r" % (want, got)))
+        if not ok:
+            fails.append(name)
+
+    def run(**kw):
+        rep, rc = analyse(*_fixture(**kw))
+        return rep, rc
+
+    def verdicts(rep):
+        return {a["arm"]: a["verdict"] for a in rep["arms"]}
+
+    print("== durations: both unit forms, and parity with the bash dur_seconds ==")
+    t("60000000000 ns is 60s", 60, dur_seconds("60000000000"))
+    t("'1m0s' is 60s", 60, dur_seconds("1m0s"))
+    t("ns form and string form agree", dur_seconds("60000000000"), dur_seconds("1m0s"))
+    t("a bare 60 is NANOSECONDS, not 60s: refused", None, dur_seconds("60"))
+    t("0 is 0 (and is VOID at the gate, not 'no bound')", 0, dur_seconds("0"))
+    t("15m0s is 900", 900, dur_seconds("15m0s"))
+    t("fractional seconds are refused", None, dur_seconds("1.5s"))
+    t("16 digits refused", None, dur_seconds("1" + "0" * 15))
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = read_text(os.path.join(here, "probe-observed-generation.sh"))
+    fn = None
+    if src:
+        m = re.search(r"^dur_seconds\(\) \{.*?^\}", src, re.S | re.M)
+        fn = m.group(0) if m else None
+    t("the bash dur_seconds was found to compare against", True, fn is not None)
+    if fn:
+        vec = ["60000000000", "60", "0", "1m0s", "15m", "15m0s", "1h2m3s", "", "1.5s", "5ms", "abc", "999999999999999", "1000000000000000",
+               "1500000000", "3600000000000", "0s", "ms", "10"]
+        mism = []
+        for v in vec:
+            r = subprocess.run(["bash", "-c", fn + '\ndur_seconds "$1"', "_", v], capture_output=True, text=True)
+            b = r.stdout.strip()
+            mine = dur_seconds(v)
+            if b != ("?" if mine is None else str(mine)):
+                mism.append((v, b, mine))
+        t("port == bash dur_seconds over the whole vector", [], mism)
+
+    print("== the stand-in: 202 with NO BODY, over real HTTP ==")
+    lines = []
+    srv = make_server(0, host="127.0.0.1", sink=lines.append)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    base = "http://127.0.0.1:%d/v2.1/p/servers/" % port
+
+    def call(method, path):
+        rq = urllib.request.Request(base + path, method=method, data=b"{}" if method == "POST" else None,
+                                    headers={"User-Agent": "selftest"})
+        try:
+            with urllib.request.urlopen(rq) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    s_post = call("POST", "srv-subject/os-volume_attachments")
+    t("subject create -> 202", 202, s_post[0])
+    t("subject create has NO BODY", b"", s_post[1])
+    t("subject GET after the create is still 404", 404, call("GET", "srv-subject/os-volume_attachments/vol-subject")[0])
+    t("control GET before its create is 404", 404, call("GET", "srv-control/os-volume_attachments/vol-control")[0])
+    c_post = call("POST", "srv-control/os-volume_attachments")
+    t("control create -> 201", 201, c_post[0])
+    t("control create carries the identifier", "vol-control", json.loads(c_post[1])["volumeAttachment"]["volumeId"])
+    t("control GET after its create is 200", 200, call("GET", "srv-control/os-volume_attachments/vol-control")[0])
+    t("unknown server is 404 with no arm", 404, call("GET", "srv-nope/os-volume_attachments/x")[0])
+    srv.shutdown()
+    logged = [json.loads(l) for l in lines]
+    t("the stand-in logged every request with its arm", ["subject", "subject", "control", "control", "control", ""], [r["arm"] for r in logged][:6])
+    t("the log carries no header value and no body", True, all(set(r) == {"ts", "m", "p", "arm", "code", "ua"} for r in logged))
+
+    print("== analyse: the arms ==")
+    rep, rc = run()
+    t("SUBJECT fired exactly once -> MEASURED (not PASS)", "MEASURED", verdicts(rep)["subject"])
+    t("CONTROL held -> PASS", "PASS", verdicts(rep)["control"])
+    t("a fired escalation exits 0", 0, rc)
+    rep, rc = run(start_bound="1m0s")
+    t("bound read back as a duration STRING gives the same verdict", "MEASURED", verdicts(rep)["subject"])
+    t("... via the same bound", 60, rep["bound_s"])
+    rep, rc = run(subj_fire=False, subj_msg="cannot determine creation result, and never will: x")
+    t("not fired + 'and never will' on an ANSWERABLE kind -> FINDING (over-broad)", "FINDING", verdicts(rep)["subject"])
+    t("... and the report says OVER-BROAD", True, "OVER-BROAD" in rep["arms"][0]["why"])
+    t("... exit 1", 1, rc)
+    rep, rc = run(subj_fire=False, subj_msg="create outcome unknown; checked again on every resync")
+    t("not fired + 'checked again on every resync' -> FINDING (not fired past bound)", "FINDING", verdicts(rep)["subject"])
+    t("... and it is the NOT-FIRED finding, not over-broad", True, "NOT FIRED" in rep["arms"][0]["why"])
+    rep, rc = run(subj_fire=False, subj_msg="something else entirely")
+    t("not fired + unrecognised message -> VOID", "VOID", verdicts(rep)["subject"])
+    rep, rc = run(subj_marker=False, subj_fire=False, subj_msg="x")
+    t("NO MARKER on the subject -> VOID, never 'did not fire'", "VOID", verdicts(rep)["subject"])
+    t("... and it says so", True, "NEVER appeared" in rep["arms"][0]["why"])
+    t("... exit 2", 2, rc)
+    rep, rc = run(start_bound="0")
+    t("bound read back as 0 -> VOID", "VOID", rep["verdict"])
+    t("... and it says DEFAULT, not 'no bound'", True, "DEFAULT" in rep["why"])
+    t("... exit 2 and no arm was judged", (2, []), (rc, rep["arms"]))
+    rep, rc = run(start_bound="0s")
+    t("bound read back as the string 0s -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(start_bound="900000000000")
+    t("bound read back as 15m (default) when 60s requested -> VOID not delivered", "VOID", rep["verdict"])
+    rep, rc = run(start_bound="60")
+    t("bound read back as a bare 60 (ns) -> VOID, never 60s", "VOID", rep["verdict"])
+    rep, rc = run(requested="60")
+    t("a bare 60 REQUESTED is refused (it would be 60 ns)", "VOID", rep["verdict"])
+    rep, rc = run(requested="0")
+    t("requested 0 is refused", "VOID", rep["verdict"])
+    rep, rc = run(requested="")
+    t("requested nothing is refused", "VOID", rep["verdict"])
+    rep, rc = run(extra_ctl='{"message":"Starting.","createOutcomeUnresolvedAfter":900000000000,"resyncInterval":180000000000}\n')
+    t("two controllers disagree on the bound -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(dname="nova-cua-server-controller")
+    t("Starting. names a non-volume-attachment deployment -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(extra_ctl='{"message":"Starting.","createOutcomeUnresolvedAfter":60000000000,"resyncInterval":180000000000,"deploymentName":"other-volume-attachment-controller"}\n')
+    t("two different deploymentNames -> VOID", "VOID", rep["verdict"])
+    t("resyncInterval 180000000000 ns reads as 180s", 180, dur_seconds("180000000000"))
+    rep, rc = run(resync="")
+    t("no resyncInterval on Starting. -> VOID, not a hardcoded 180", "VOID", rep["verdict"])
+    rep, rc = run(subj_creates=0)
+    t("ZERO subject create requests -> VOID", "VOID", verdicts(rep)["subject"])
+    rep, rc = run(ctl_create=False)
+    t("ZERO control create requests -> control VOID", "VOID", verdicts(rep)["control"])
+    rep, rc = analyse([], *_fixture()[1:])
+    t("stand-in received zero requests at all -> VOID", "VOID", rep["verdict"])
+    own = [{"ts": 1.0, "m": "GET", "p": "/v2.1/p/servers/srv-subject/os-volume_attachments/vol-subject", "arm": "subject", "code": 404, "ua": SELFCHECK_UA}]
+    rep, rc = analyse(own, *_fixture()[1:])
+    t("only the stand-in's own reachability check -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(window="200")
+    t("window shorter than bound + resync + slack -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(n=14, subj_fire=False, subj_msg="checked again on every resync")
+    t("marker visible for less than the needed span and not fired -> VOID", "VOID", verdicts(rep)["subject"] if rep["arms"] else "VOID")
+    rep, rc = run(answerable="False")
+    t("subject not ExistenceAnswerable=True -> VOID (premise failed)", "VOID", verdicts(rep)["subject"])
+    rep, rc = run(subj_log=2)
+    t("duplicate escalation line -> FINDING", "FINDING", verdicts(rep)["subject"])
+    rep, rc = run(ev_type="Normal")
+    t("a non-Warning event -> FINDING", "FINDING", verdicts(rep)["subject"])
+    rep, rc = run(subj_events=0)
+    t("log without event -> FINDING", "FINDING", verdicts(rep)["subject"])
+    rep, rc = run(subj_log=0)
+    t("event without log -> FINDING", "FINDING", verdicts(rep)["subject"])
+    rep, rc = run(esc_bound="15m0s")
+    t("escalation line bound (string) differs from the configured bound -> VOID", "VOID", verdicts(rep)["subject"])
+    rep, rc = run(ctl_marker=True)
+    t("a MARKED control -> FINDING", "FINDING", verdicts(rep)["control"])
+    rep, rc = run(ctl_escalated=True)
+    t("an escalated control -> FINDING", "FINDING", verdicts(rep)["control"])
+    rep, rc = run(extra_ctl="Authorization: placeholder\n")
+    t("the credential literal in a controller log -> exit 5", 5, rc)
+    rep, rc = analyse(*(_fixture()[:3] + (None,) + _fixture()[4:]))
+    t("controller log unreadable -> VOID", "VOID", rep["verdict"])
+    r2 = list(_fixture())
+    r2[2] = None
+    rep, rc = analyse(*r2)
+    t("events unreadable -> VOID on the subject", "VOID", verdicts(rep)["subject"])
+
+    print("== THE INSTRUMENT CAN FAIL (named in the PR body) ==")
+    good, grc = run()
+    bad, brc = run(subj_fire=False, subj_msg="cannot determine creation result, and never will: x")
+    t("INSTRUMENT-CAN-FAIL: the same fixture with the escalation removed and an 'and never will' message is NOT the MEASURED verdict",
+      True, verdicts(good)["subject"] == "MEASURED" and verdicts(bad)["subject"] == "FINDING" and (grc, brc) == (0, 1))
+    nm, nrc = run(subj_marker=False, subj_fire=False, subj_msg="cannot determine creation result, and never will: x")
+    t("INSTRUMENT-CAN-FAIL: a marker-less run with the SAME 'and never will' message is VOID, not the over-broad FINDING and not a pass "
+      "(the by-construction pass of the old reading, reproduced and refused)", True,
+      verdicts(nm)["subject"] == "VOID" and verdicts(bad)["subject"] == "FINDING")
+
+    print("== the 202 precondition (branches A / B / C) ==")
+    import copy
+    oas_ok = {"paths": {"/servers/{server_id}/os-volume_attachments": {"post": {"responses": {"200": {}}}},
+                        "/servers/{server_id}/os-volume_attachments/{volume_id}": {"get": {"responses": {"200": {}}},
+                                                                                  "delete": {"responses": {"202": {}}}}}}
+
+    def rd(create_extra=None):
+        c = {"action": "create", "method": "POST", "path": "/servers/{server_id}/os-volume_attachments"}
+        c.update(create_extra or {})
+        return {"spec": {"resource": {"verbsDescription": [c, {"action": "delete", "method": "DELETE",
+                                                                   "path": "/servers/{server_id}/os-volume_attachments/{volume_id}"}]}}}
+    t("our actual shape (no 202 on create, delete declares 202) proceeds", 0, precheck(oas_ok, rd())[0])
+    o = copy.deepcopy(oas_ok)
+    o["paths"]["/servers/{server_id}/os-volume_attachments"]["post"]["responses"]["202"] = {}
+    rc1, l1 = precheck(o, rd())
+    t("an OAS declaring 202 on create -> VOID create-declares-202", (2, True), (rc1, any(x.startswith("void:create-declares-202") for x in l1)))
+    o = copy.deepcopy(oas_ok)
+    o["paths"]["/servers/{server_id}/os-volume_attachments"]["post"]["responses"] = {"2XX": {}}
+    t("a 2XX wildcard on create counts as declaring 202", 2, precheck(o, rd())[0])
+    rc2, l2 = precheck(oas_ok, rd({"successCodes": [200, 202]}))
+    t("successCodes listing 202 -> VOID successCodes-lists-202", (2, True), (rc2, any(x.startswith("void:successCodes-lists-202") for x in l2)))
+    t("successCodes without 202 proceeds", 0, precheck(oas_ok, rd({"successCodes": [200]}))[0])
+    rc3, l3 = precheck(oas_ok, rd({"async": {"pollInterval": 5}}))
+    t("an async create verb -> VOID create-is-async", (2, True), (rc3, any(x.startswith("void:create-is-async") for x in l3)))
+    t("an async-named key anywhere under the verb is caught", 2, precheck(oas_ok, rd({"statusAsync": True}))[0])
+    o = copy.deepcopy(oas_ok)
+    o["paths"]["/servers/{server_id}/os-volume_attachments/{volume_id}"]["delete"]["responses"] = {"204": {}}
+    rc5, l5 = precheck(o, rd())
+    t("CONTROL: with no 202 on delete the detector has no positive control -> VOID, never a blind 'absent'", (2, True),
+      (rc5, any(x.startswith("void:detector-not-validated") for x in l5)))
+    t("CONTROL: the detector sees a 202 in the delete operation's declared set", True,
+      declares_202(declared_codes(oas_ok, "DELETE", "/servers/{server_id}/os-volume_attachments/{volume_id}")))
+    t("CONTROL: and does not see one on create", False,
+      declares_202(declared_codes(oas_ok, "POST", "/servers/{server_id}/os-volume_attachments")))
+    t("an operation not in the document -> VOID", 2, precheck({"paths": {}}, rd())[0])
+    asset = read_text(os.path.join(here, "..", "chart", "assets", "volume-attachment.yaml"))
+    real = None
+    if asset:
+        try:
+            import yaml
+            real = yaml.safe_load(re.sub(r"\{\{.*?\}\}", "x", asset))
+        except Exception:
+            real = None
+    t("the REAL chart asset parsed", True, isinstance(real, dict))
+    if isinstance(real, dict):
+        t("the REAL chart asset: create declares no 202 and delete declares one", (False, True), (
+            declares_202(declared_codes(real, "POST", "/servers/{server_id}/os-volume_attachments")),
+            declares_202(declared_codes(real, "DELETE", "/servers/{server_id}/os-volume_attachments/{volume_id}"))))
+
+    print("== credential gate ==")
+    t("absent -> PROCEED", 0, token_gate("ABSENT")[0])
+    t("exactly the placeholder -> PROCEED", 0, token_gate(PLACEHOLDER_B64)[0])
+    t("a real-looking token -> VOID", 2, token_gate(base64.b64encode(b"realtoken").decode())[0])
+    t("a token that merely CONTAINS the placeholder -> VOID", 2, token_gate(base64.b64encode(b"placeholder2").decode())[0])
+    t("unreadable -> VOID", 2, token_gate("UNREADABLE")[0])
+
+    print("== window pre-check ==")
+    t("min window = bound + resync + slack", 300, min_window(60, 180))
+
+    print("%d arms, %d failed" % (n[0], len(fails)))
+    return 0 if not fails else 1
+
+
+def main(argv):
+    if argv[:1] == ["--self-test"]:
+        return self_test()
+    cmd = argv[0] if argv else ""
+    if cmd == "mock":
+        port = int(argv[argv.index("--port") + 1]) if "--port" in argv else 8080
+        make_server(port).serve_forever()
+        return 0
+    if cmd == "sample":
+        if len(argv) < 2 or argv[1] not in ARMS:
+            return EXIT_USAGE
+        print(json.dumps(sample_once(argv[1])))
+        return 0
+    if cmd == "token-gate":
+        if len(argv) < 2:
+            return EXIT_USAGE
+        rc, msg = token_gate(argv[1])
+        print(msg)
+        return rc
+    if cmd == "precheck":
+        if len(argv) != 3 or argv[1] != "--rendered":
+            return EXIT_USAGE
+        import yaml
+        try:
+            text = open(argv[2]).read()
+            rd = load_rd_from_render(text)
+            oas = None
+            # The OAS is the document the RestDefinition LOADS: the rendered ConfigMap's data,
+            # not the asset file (which is a helm template and does not parse as YAML).
+            for d in render_docs(text):
+                if isinstance(d, dict) and d.get("kind") == "ConfigMap" and str((d.get("metadata") or {}).get("name", "")).endswith("-volume-attachment"):
+                    oas = yaml.safe_load((d.get("data") or {}).get("volume-attachment.yaml", ""))
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            print("VOID: precheck inputs unreadable: %s" % e)
+            return EXIT_VOID
+        if not isinstance(oas, dict) or rd is None:
+            print("VOID: precheck inputs unreadable: no rendered ConfigMap OAS, or no rendered RestDefinition, ending -volume-attachment")
+            return EXIT_VOID
+        rc, lines = precheck(oas, rd)
+        print("\n".join(lines))
+        return rc
+    if cmd == "window-check":
+        if len(argv) < 3:
+            return EXIT_USAGE
+        try:
+            w = int(argv[1])
+        except ValueError:
+            print("VOID: window %r is not an integer number of seconds. Nothing was created." % argv[1])
+            return EXIT_VOID
+        b = dur_seconds(argv[2]) if argv[2] else None
+        if not b:
+            print("VOID: the bound %r is empty, zero or unreadable (0 means the 15-minute DEFAULT; a bare integer is nanoseconds). Nothing was created." % argv[2])
+            return EXIT_VOID
+        r = int(argv[3]) if len(argv) > 3 else DEFAULT_RESYNC_S
+        need = min_window(b, r)
+        if w < need:
+            print("VOID: window %ds is shorter than bound %ds + one resync %ds + slack %ds = %ds. Nothing was created." % (w, b, r, SLACK_S, need))
+            return EXIT_VOID
+        print("window %ds covers bound %ds + resync %ds + slack %ds" % (w, b, r, SLACK_S))
+        return 0
+    if cmd == "analyse":
+        a = {}
+        i = 1
+        while i < len(argv):
+            if argv[i].startswith("--") and i + 1 < len(argv):
+                a[argv[i][2:]] = argv[i + 1]
+                i += 2
+            else:
+                return EXIT_USAGE
+        if not all(k in a for k in ("mock-log", "samples", "bound", "window")):
+            return EXIT_USAGE
+        ev = None
+        if "events" in a:
+            txt = read_text(a["events"])
+            try:
+                ev = json.loads(txt) if txt else None
+            except ValueError:
+                ev = None
+        ctl = read_text(a["ctl-log"]) if "ctl-log" in a else None
+        rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"])
+        print_report(rep)
+        return rc
+    sys.stderr.write(__doc__)
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
