@@ -314,8 +314,20 @@ def msg_class(m):
     return "other"
 
 
+def starting_names(ctl_text):
+    """-> sorted deploymentName values of the Starting. lines (the controller names itself)."""
+    names = set()
+    for l in (ctl_text or "").splitlines():
+        if "Starting" in l:
+            n = kv(l, "deploymentName")
+            if n is not None:
+                names.add(n)
+    return sorted(names)
+
+
 def starting_info(ctl_text):
-    """-> (bound values [raw str], resync values [raw str]) from every Starting. line."""
+    """-> (bound values [raw str], resync values [raw str]) from every Starting. line.
+    resyncInterval is integer NANOSECONDS too (180000000000 = 180s); dur_seconds handles both."""
     bounds, resyncs = [], []
     for l in (ctl_text or "").splitlines():
         if "Starting" not in l:
@@ -520,6 +532,12 @@ def analyse(reqs, samples, events_obj, ctl, requested, window_s):
         rep["verdict"] = "VOID"
         rep["why"] = "no controller log, so the bound delivered cannot be read back from Starting."
         return rep, EXIT_VOID
+    names = starting_names(ctl)
+    rep["controllers"] = names
+    if len(names) != 1 or not re.search(r"volume-?attachment", names[0], re.I):
+        rep["verdict"] = "VOID"
+        rep["why"] = "the Starting. deploymentName values are %s: exactly one volume-attachment controller was expected, so the log may be another deployment's" % names
+        return rep, EXIT_VOID
     bounds, resyncs = starting_info(ctl)
     st, bound_s, resync_s, note = bound_gate(requested, bounds, resyncs)
     rep["bound_gate"] = "%s: %s" % (st, note)
@@ -671,7 +689,7 @@ def load_rd_from_render(text, suffix="-volume-attachment"):
 # ---------------------------------------------------------------------------
 def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj_fire=True, subj_events=1,
              subj_log=1, ev_type="Warning", subj_create=202, ctl_create=True, start_bound="60000000000",
-             esc_bound="1m0s", answerable="True", ctl_marker=False, ctl_escalated=False, extra_ctl="", resync="180000000000",
+             esc_bound="1m0s", answerable="True", ctl_marker=False, ctl_escalated=False, extra_ctl="", resync="180000000000", dname="nova-cua-volume-attachment-controller",
              requested="60s", window="600", subj_creates=1, n=40, step=15):
     t0 = 1_000_000.0
     reqs = []
@@ -690,7 +708,7 @@ def _fixture(*, subj_marker=True, subj_msg="checked again on every resync", subj
         samples.append(s)
         samples.append({"t": t, "arm": "control", "ok": True, "marker": ctl_marker, "marker_value": None,
                         "conds": [{"type": "Ready", "status": "True", "reason": "Available", "message": ""}]})
-    ctl = '{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":%s,"resyncInterval":%s,"workers":5}\n' % (start_bound, resync)
+    ctl = '{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":%s,"resyncInterval":%s,"deploymentName":"%s","workers":5}\n' % (start_bound, resync, dname)
     if subj_fire and subj_log:
         for _ in range(subj_log):
             ctl += '{"level":"info","message":"%s","name":"cua-subject","pendingSince":"2026-11-30T10:00:00Z","pendingAge":"4m3s","bound":"%s"}\n' % (REASON, esc_bound)
@@ -821,6 +839,11 @@ def self_test():
     t("requested nothing is refused", "VOID", rep["verdict"])
     rep, rc = run(extra_ctl='{"message":"Starting.","createOutcomeUnresolvedAfter":900000000000,"resyncInterval":180000000000}\n')
     t("two controllers disagree on the bound -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(dname="nova-cua-server-controller")
+    t("Starting. names a non-volume-attachment deployment -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(extra_ctl='{"message":"Starting.","createOutcomeUnresolvedAfter":60000000000,"resyncInterval":180000000000,"deploymentName":"other-volume-attachment-controller"}\n')
+    t("two different deploymentNames -> VOID", "VOID", rep["verdict"])
+    t("resyncInterval 180000000000 ns reads as 180s", 180, dur_seconds("180000000000"))
     rep, rc = run(resync="")
     t("no resyncInterval on Starting. -> VOID, not a hardcoded 180", "VOID", rep["verdict"])
     rep, rc = run(subj_creates=0)
