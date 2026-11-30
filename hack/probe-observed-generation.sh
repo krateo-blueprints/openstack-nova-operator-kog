@@ -36,6 +36,8 @@
 #         separately, never as "unexpected value". Outranks VOID: a key that IS
 #         present is a positive observation that no voided arm can undo.
 #       3 VOID: something was not measured; that is NOT a pass.
+#       5 CREDENTIAL CANARY finding (debug on, the token's literal appeared in a log line);
+#         outranks VOID, ranks below 1 and 4.
 #       4 ESCALATION finding only (oasgen 1.4.0 CreateOutcomeUnresolved: a duplicate, an
 #         unmarked CR escalating, a log/event mismatch, not fired past the bound). An
 #         observedGeneration finding keeps exit 1 and outranks it; both outrank VOID.
@@ -77,6 +79,14 @@
 #      (60000000000 read as seconds is 1,900 years and silently inverts the age
 #      test). Re-check this against the upstream docs once they land.
 #
+#        PROBE_REQUESTED_DEBUG  "true" if the install was asked for debug logging
+#        (rdc.env.REST_CONTROLLER_DEBUG=true; the chart has no dedicated key, so rdc.env
+#        is the only channel and a typo'd key is silent). DEBUG IS READ BACK from the
+#        Starting. line's `debug` key, never echoed. Whenever debug is on, the token Secret
+#        must be absent or exactly the placeholder, else VOID before anything is created
+#        (a past verbose version logged credential HEADERS; our floor is 0.26.1 for that).
+#        After capture, the string `placeholder` must appear in NO provider log line
+#        (exit 5 = it did); an empty capture voids that check, it never passes it.
 # Usage: probe-observed-generation.sh <kubeconfig> <context> [namespace]
 #        probe-observed-generation.sh --self-test      (offline, no cluster)
 # Env:   PROBE_REQUESTED_BOUND  the createOutcomeUnresolvedAfter the install was asked to set
@@ -445,6 +455,60 @@ esc_judge() {
   printf 'VOID:capture-not-readable'
 }
 
+# starting_debug <logtext> -> the `debug` value of each Starting line (true|false).
+starting_debug() {
+  local l v
+  printf '%s\n' "$1" | awk 'index($0,"Starting") && index($0,"\"debug\"")' \
+    | while IFS= read -r l; do v=$(kv debug "$l"); [ -z "$v" ] || printf '%s\n' "$v"; done
+}
+
+# DEBUG GATE. The chart has no dedicated debug key (rdc.env is the only channel and
+# a typo'd key is silent), so the request proves nothing; Starting.'s `debug` is read.
+PLACEHOLDER=placeholder
+PLACEHOLDER_B64=$(printf '%s' "$PLACEHOLDER" | base64 | tr -d '\n')
+# debug_gate <requested:true|empty> <starting debug values> <secret .data.token base64 | ABSENT | UNREADABLE>
+#   -> PROCEED:<note> | VOID:<reason>
+debug_gate() {
+  local req="$1" vals="$2" sec="$3" v first="" on=0
+  vals=$(printf '%s\n' "$vals" | sed '/^$/d')
+  if [ -n "$vals" ]; then
+    while IFS= read -r v; do
+      case "$v" in true|false) ;; *) printf 'VOID:Starting printed debug=%s, which is not true/false' "$v"; return ;; esac
+      if [ -z "$first" ]; then first="$v"
+      elif [ "$v" != "$first" ]; then printf 'VOID:controllers disagree on debug (%s vs %s)' "$first" "$v"; return; fi
+    done <<<"$vals"
+    [ "$first" = true ] && on=1
+  fi
+  if [ "$req" = true ]; then
+    [ -n "$vals" ] || { printf 'VOID:debug was requested but no Starting line carries a debug key, so the level in force is UNKNOWN'; return; }
+    [ "$first" = true ] || { printf 'VOID:DEBUG NOT DELIVERED. Requested true but Starting reads debug=%s (a typo in the env key is silent)' "$first"; return; }
+  fi
+  if [ "$on" -eq 0 ]; then printf 'PROCEED:debug off (Starting reads debug=%s); the token check is skipped' "${first:-<no key>}"; return; fi
+  case "$sec" in
+    UNREADABLE) printf 'VOID:debug is ON (read back) and the token Secret could not be read, so it cannot be shown to be the placeholder'; return ;;
+    ABSENT) printf 'PROCEED:debug ON (read back); no token Secret exists, this arm creates it as the placeholder' ;;
+    "$PLACEHOLDER_B64") printf 'PROCEED:debug ON (read back); the token Secret is exactly the placeholder' ;;
+    *) printf 'VOID:debug is ON (read back) and the token Secret is NOT the placeholder. Refusing: debug logging against a real credential. Nothing was created.' ;;
+  esac
+}
+
+# secret_state <kubectl rc> <json, empty if not found> -> ABSENT | UNREADABLE | <.data.token base64>
+secret_state() {
+  if [ "$1" -ne 0 ]; then printf UNREADABLE
+  elif [ -z "$2" ]; then printf ABSENT
+  else jq -r '.data.token // "UNREADABLE"' <<<"$2" 2>/dev/null || printf UNREADABLE; fi
+}
+
+# canary_verdict <total log lines> <lines containing the placeholder> -> CLEAN | FINDING:<n> | VOID:capture-empty
+# A clean answer from an empty capture is the failure this guards: zero lines contain no token.
+canary_verdict() {
+  if [ "$1" -eq 0 ]; then printf 'VOID:capture-empty'
+  elif [ "$2" -gt 0 ]; then printf 'FINDING:%s' "$2"
+  else printf 'CLEAN'; fi
+}
+# canary_hits <logtext> -> count of lines containing the placeholder literally.
+canary_hits() { printf '%s\n' "$1" | awk -v p="$PLACEHOLDER" 'index($0,p) {c++} END {print c+0}'; }
+
 # bound_gate <requested> <starting-values, one per line> -> PROCEED:<note> | VOID:<reason>
 # THE PRECONDITION OF THE WHOLE ESCALATION READING. See the header: the knob is
 # undocumented upstream, and a typo'd key or an unparseable value is invisible
@@ -659,6 +723,41 @@ og-probe-a is first on this line
   t "crlog: at the cap there is NO truncation marker" 0 "$(crlog_report "$CB" og-probe-a 45 | grep -cF '[truncated')"
   t "crlog: an over-long line is cut and says so" "yes" \
     "$(crlog_report "$(printf '{"name":"og-probe-a","p":"%s"}' "$(head -c 1500 /dev/zero | tr '\0' x)")" og-probe-a 40 | grep -qF '[line cut]' && echo yes || echo no)"
+  # DEBUG GATE and CREDENTIAL CANARY. Real Starting shape: debug is a JSON boolean.
+  local SD0 SD1
+  SD0='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":0,"workers":5,"debug":false,"prettyJSONDebug":false}'
+  SD1='{"level":"info","message":"Starting.","createOutcomeUnresolvedAfter":0,"workers":5,"debug":true,"prettyJSONDebug":false}'
+  t "debug: read back false" false "$(starting_debug "$SD0")"
+  t "debug: read back true" true "$(starting_debug "$SD1")"
+  t "debug: prettyJSONDebug is not the debug key" "" "$(starting_debug '{"message":"Starting.","prettyJSONDebug":true,"debug_x":true}')"
+  t "debug: the key outside a Starting line is not read" "" "$(starting_debug '{"message":"x","debug":true}')"
+  t "debug gate: requested, read back true, token = placeholder -> PROCEED" PROCEED "$(debug_gate true true "$PLACEHOLDER_B64" | cut -d: -f1)"
+  t "debug gate: requested, read back true, token ABSENT (arm creates it) -> PROCEED" PROCEED "$(debug_gate true true ABSENT | cut -d: -f1)"
+  t "debug gate: requested, read back true, any other token -> VOID" VOID "$(debug_gate true true "$(printf realtoken | base64)" | cut -d: -f1)"
+  t "debug gate: that VOID says Nothing was created" 1 "$(debug_gate true true "$(printf realtoken | base64)" | grep -c 'NOT the placeholder')"
+  t "debug gate: a token that merely CONTAINS the placeholder is not the placeholder" VOID "$(debug_gate true true "$(printf 'placeholder2' | base64)" | cut -d: -f1)"
+  t "debug gate: requested, read back true, token unreadable -> VOID" VOID "$(debug_gate true true UNREADABLE | cut -d: -f1)"
+  t "debug gate: requested but Starting reads false -> VOID not delivered" VOID "$(debug_gate true false "$PLACEHOLDER_B64" | cut -d: -f1)"
+  t "debug gate: ... and says NOT DELIVERED" 1 "$(debug_gate true false "$PLACEHOLDER_B64" | grep -c 'DEBUG NOT DELIVERED')"
+  t "debug gate: requested but no Starting debug key -> VOID" VOID "$(debug_gate true '' "$PLACEHOLDER_B64" | cut -d: -f1)"
+  t "debug gate: controllers disagree -> VOID" VOID "$(debug_gate true $'true\nfalse' "$PLACEHOLDER_B64" | cut -d: -f1)"
+  t "debug gate: OFF requested, read back false, REAL token -> PROCEED (check skipped entirely)" PROCEED "$(debug_gate '' false "$(printf realtoken | base64)" | cut -d: -f1)"
+  t "debug gate: OFF, token unreadable -> PROCEED (skipped, run unaffected)" PROCEED "$(debug_gate '' false UNREADABLE | cut -d: -f1)"
+  t "debug gate: OFF, pre-1.4.0 Starting has no debug key -> PROCEED" PROCEED "$(debug_gate '' '' "$PLACEHOLDER_B64" | cut -d: -f1)"
+  t "debug gate: NOT requested but read back TRUE and real token -> VOID (debug set by other means)" VOID "$(debug_gate '' true "$(printf realtoken | base64)" | cut -d: -f1)"
+  t "debug gate: NOT requested but read back TRUE and placeholder -> PROCEED" PROCEED "$(debug_gate '' true "$PLACEHOLDER_B64" | cut -d: -f1)"
+  # shellcheck disable=SC2016  # the pattern is literal text, not an expansion
+  t "debug gate: the placeholder constant is the one the Secret is created with" 1 "$(grep -c -- '--from-literal=token=\$PLACEHOLDER' "${BASH_SOURCE[0]}")"
+  t "secret_state: kubectl failed -> UNREADABLE" UNREADABLE "$(secret_state 1 '')"
+  t "secret_state: not found (empty, rc 0) -> ABSENT" ABSENT "$(secret_state 0 '')"
+  t "secret_state: present -> its base64 token" "$PLACEHOLDER_B64" "$(secret_state 0 "{\"data\":{\"token\":\"$PLACEHOLDER_B64\"}}")"
+  t "secret_state: present but no token key -> UNREADABLE, never ABSENT" UNREADABLE "$(secret_state 0 '{"data":{"other":"eA=="}}')"
+  t "secret_state: non-JSON -> UNREADABLE" UNREADABLE "$(secret_state 0 'garbage')"
+  t "canary: a log containing the placeholder -> FINDING" FINDING:1 "$(canary_verdict 5 "$(canary_hits $'a\nAuthorization: placeholder\nb')")"
+  t "canary: a log without it -> CLEAN" CLEAN "$(canary_verdict 3 "$(canary_hits $'a\nb\nc')")"
+  t "canary: an EMPTY capture is VOID, never CLEAN" VOID:capture-empty "$(canary_verdict "$(crlog_total '')" "$(canary_hits '')")"
+  t "canary: empty capture with a (impossible) hit count still VOIDs" VOID:capture-empty "$(canary_verdict 0 3)"
+  t "canary: counts every line, not once" 2 "$(canary_hits $'x-auth placeholder\nok\nplaceholder again')"
   t "Starting: 0s is read as 0s" 0s "$(starting_values "$NOESC")"
   t "Starting: explicit value" "20m" "$(starting_values '{"message":"Starting.","createOutcomeUnresolvedAfter":"20m"}')"
   t "Starting: a Starting line WITHOUT the key yields nothing (pre-1.4.0 or unreadable)" "" \
@@ -866,6 +965,13 @@ collect_starting() {
     starting_values "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
   done < <(K -n "$NS" get deploy -o name 2>/dev/null)
 }
+collect_starting_debug() {
+  local d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    starting_debug "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
+  done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+}
 # shellcheck disable=SC2329  # invoked indirectly, as wait_for's "$@"
 _starting_seen() { [ -n "$(collect_starting)" ]; }
 wait_for "a Starting line carrying createOutcomeUnresolvedAfter" 36 5 _starting_seen || true
@@ -877,8 +983,27 @@ case "$gate" in
   *) void "${gate#VOID:} -- nothing was measured, and this is NOT 'the reason did not fire'." ;;
 esac
 
+# THE DEBUG GATE, before any object is created. Debug is judged from what Starting.
+# READ BACK, not from what was requested: someone who enables debug on a cluster with
+# a real X-Auth-Token must be stopped here, not by a comment.
+REQ_DEBUG="${PROBE_REQUESTED_DEBUG:-}"
+case "$REQ_DEBUG" in true|false|'') ;; *) void "PROBE_REQUESTED_DEBUG must be true, false or empty (got '$REQ_DEBUG')." ;; esac
+[ "$REQ_DEBUG" = true ] || REQ_DEBUG=""
+DBG_READ=$(collect_starting_debug)
+sec_json=$(K -n "$NS" get secret og-probe-token -o json --ignore-not-found 2>/dev/null); sec_rc=$?
+SEC_STATE=$(secret_state "$sec_rc" "$sec_json")
+say "debug gate: Starting.'s debug flag as READ BACK (requested: ${REQ_DEBUG:-<not requested>})"
+dgate=$(debug_gate "$REQ_DEBUG" "$DBG_READ" "$SEC_STATE")
+printf '  debug as read back from Starting: %s   (requested: %s)\n' "$(printf '%s' "$DBG_READ" | sort -u | tr '\n' ',' | sed 's/,$//')" "${REQ_DEBUG:-no}"
+printf '  gate: %s\n' "$dgate"
+case "$dgate" in
+  PROCEED:*) ok "debug gate: ${dgate#PROCEED:}" ;;
+  *) void "${dgate#VOID:} -- nothing was created and nothing was measured." ;;
+esac
+DEBUG_ON=0; printf '%s\n' "$DBG_READ" | grep -qx true && DEBUG_ON=1
+
 say "creating REAL objects (no --dry-run) against the unroutable endpoint"
-K -n "$NS" create secret generic og-probe-token --from-literal=token=placeholder --dry-run=client -o yaml \
+K -n "$NS" create secret generic og-probe-token --from-literal=token=$PLACEHOLDER --dry-run=client -o yaml \
   | K apply -f - >/dev/null || void "could not create the placeholder token Secret."
 mf=$(mktemp)
 manifest "$NS" > "$mf"
@@ -1022,6 +1147,19 @@ while IFS= read -r k; do
   printf '%s\n' "$rep" | sed -n '2,$p'
 done < <(kinds)
 
+say "CREDENTIAL CANARY (the Secret's literal value must appear in NO provider log line)"
+CANARY=skipped
+if [ "$DEBUG_ON" -eq 1 ]; then
+  CANARY=$(canary_verdict "$TOTAL_LOG" "$(canary_hits "$LOGALL")")
+  case "$CANARY" in
+    CLEAN) ok "canary: 0 of $TOTAL_LOG provider log lines contain '$PLACEHOLDER' with debug ON (read back): no credential material in the log at this level" ;;
+    FINDING:*) bad "CREDENTIAL FINDING: ${CANARY#FINDING:} provider log line(s) contain the token '$PLACEHOLDER' with debug ON. Debug logging prints credential material; the value here is worthless, a real one would not be. Do NOT run debug against a real token." ;;
+    *) printf '\033[33m  VOID: canary not assessed (%s): the capture is empty, so "no leak" would be a clean answer from a dead reader.\033[0m\n' "${CANARY#VOID:}" >&2 ;;
+  esac
+else
+  printf '  skipped: debug is off (read back), so the log is not asserted free of the token\n'
+fi
+
 say "VERDICT"
 v=$(verdict "${tokens[@]}")
 rc=${v%% *}; labels=${v#* }
@@ -1069,6 +1207,7 @@ esac
 # Findings outrank voids, status or escalation; the status finding keeps exit 1.
 if [ "$rc" -eq 1 ]; then final=1
 elif [ "$esc_rc" -eq 4 ]; then final=4
-elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ]; then final=3
+elif [ "${CANARY%%:*}" = FINDING ]; then final=5
+elif [ "$rc" -eq 3 ] || [ "$esc_rc" -eq 3 ] || [ "${CANARY%%:*}" = VOID ]; then final=3
 else final=0; fi
 exit "$final"
