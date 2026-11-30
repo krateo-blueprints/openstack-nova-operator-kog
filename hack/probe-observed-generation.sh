@@ -64,6 +64,18 @@
 #      900s bound yields a clean negative indistinguishable from a working
 #      instrument. DO NOT SKIP OR SOFTEN THIS GATE to save a step; a mismatch is
 #      never a warning.
+#   5. THE TWO CHANNELS DISAGREE IN REPRESENTATION, BY CONSTRUCTION (verified from
+#      upstream source at 1.4.0; upstream's own first docs draft said both read
+#      0s / the same string, and was wrong -- corrected only because a run VOIDed).
+#      Starting. logs the raw time.Duration, so int64 NANOSECONDS (0, 60000000000
+#      for 60s, 900000000000 for 15m; main.go calls no .String() on resync or
+#      either retry interval either). The escalation Info line calls .String() on
+#      `bound`, so "15m0s". Nothing chose this: adding .String() to the Starting.
+#      chain would read as a pure readability fix and would break any site-locked
+#      parser. dur_seconds() therefore accepts BOTH, at every call site, and
+#      rejects only the unparseable. A bare integer is NANOSECONDS, never seconds
+#      (60000000000 read as seconds is 1,900 years and silently inverts the age
+#      test). Re-check this against the upstream docs once they land.
 #
 # Usage: probe-observed-generation.sh <kubeconfig> <context> [namespace]
 #        probe-observed-generation.sh --self-test      (offline, no cluster)
@@ -663,6 +675,22 @@ self_test() {
   t "gate: requested empty, real Starting 0 -> PROCEED, take the default" PROCEED "$(bound_gate '' "$(starting_values "$REAL0")" | cut -d: -f1)"
   t "gate: requested empty, real Starting 60000000000 -> VOID" VOID "$(bound_gate '' "$(starting_values "$REAL60")" | cut -d: -f1)"
   t "gate: mixed forms agree (60000000000 and 1m0s) -> PROCEED" PROCEED "$(bound_gate 60s $'60000000000\n1m0s' | cut -d: -f1)"
+
+  # BOTH REPRESENTATIONS, per upstream source at 1.4.0: Starting. logs the raw
+  # time.Duration (int64 NANOSECONDS), the escalation line calls .String().
+  t "both: 0 (Starting., ns) -> 0 -> esc_bound takes the default" "0 900" "$(dur_seconds 0) $(esc_bound 0)"
+  t "both: 60000000000 (Starting., ns) -> 60" 60 "$(dur_seconds 60000000000)"
+  t "both: 120000000000 (Starting., ns) -> 120" 120 "$(dur_seconds 120000000000)"
+  t "both: 900000000000 (Starting., ns) -> 900" 900 "$(dur_seconds 900000000000)"
+  t "both: 15m0s (escalation line, string) -> 900" 900 "$(dur_seconds 15m0s)"
+  t "both: 60s (string) -> 60" 60 "$(dur_seconds 60s)"
+  t "both: 60000000000 is not 60000000000 seconds (silent age-test inversion)" 1 \
+    "$([ "$(dur_seconds 60000000000)" -lt 1000 ] && echo 1 || echo 0)"
+  t "both: the escalation line's bound=15m0s is read as 900s by the same parser" 900 "$(dur_seconds "$(kv bound "$LJ")")"
+  t "both: a nanosecond bound=900000000000 on the escalation line also reads 900s (future .String() removal)" 900 \
+    "$(dur_seconds "$(kv bound '{"message":"CreateOutcomeUnresolved","name":"og-probe-instance","pendingAge":"16m","bound":900000000000}')")"
+  t "both: gate compares a ns Starting value with a string request, and the reverse" "PROCEED PROCEED" \
+    "$(bound_gate 15m 900000000000 | cut -d: -f1) $(bound_gate 900000000000 15m0s | cut -d: -f1)"
 
   # THE VERDICT must be able to FAIL, and its findings must stay separate.
   t "all ABSENT -> clean" "0 ALL-ABSENT(3)" "$(verdict ABSENT ABSENT ABSENT)"
