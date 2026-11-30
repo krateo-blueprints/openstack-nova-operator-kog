@@ -530,6 +530,7 @@ esc_judge() {
 #           "control<TAB>never<TAB>witherror<TAB>named<TAB>unattributed",
 #           "COUNT<TAB>token", "ABSENT<TAB>token"
 NI_NEEDLE="getting REST client info"
+NI_TAB=$(printf '\t')
 ni_read() {
   NI_SPEC="$2" NI_NEEDLE="$NI_NEEDLE" python3 -I -c '
 import json, os, re, sys
@@ -609,7 +610,7 @@ else:
 # ni_line <crname> <JSON error value> -> one fixture log line (self-test only).
 ni_line() { printf '{"level":"info","msg":"cannot determine creation result, and never will: x","name":"%s","error":%s}\n' "$1" "$2"; }
 # ni_token <ni_read output> <COUNT|ABSENT> -> that reading's token.
-ni_token() { printf '%s\n' "$1" | awk -F'\t' -v w="$2" '$1==w {print $2; exit}'; }
+ni_token() { printf '%s\n' "$1" | awk -F"$NI_TAB" -v w="$2" '$1==w {print $2; exit}'; }
 # ni_rc <ABSENT token> -> 6 FINDING | 3 VOID | 0 PASS. The COUNT reading never sets an
 # exit code; a control VOID reaches here because the ABSENT token carries it too.
 ni_rc() { case "$1" in FINDING:*) printf 6 ;; PASS:*) printf 0 ;; *) printf 3 ;; esac; }
@@ -1474,8 +1475,8 @@ done < <(kinds)
 
 say "ERROR-FIELD READING (oasgen >= 1.5.2 markIfInfoPermanentlyUnanswerable): two readings over the provider log, kept distinct"
 NI_OUT=$(ni_read "$LOGALL" "$NI_SPEC_LIVE")
-printf '%s\n' "$NI_OUT" | awk -F'\t' '$1=="kind" {printf "  %-24s lines naming getting-REST-client-info: %s   cluster ExistenceAnswerable => %s\n", $2, $3, $4}'
-printf '%s\n' "$NI_OUT" | awk -F'\t' '$1=="control" {printf "  control: %s and-never-will line(s), %s with an error field, %s of those naming the string, %s unattributed\n", $2, $3, $4, $5}'
+printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="kind" {printf "  %-24s lines naming getting-REST-client-info: %s   cluster ExistenceAnswerable => %s\n", $2, $3, $4}'
+printf '%s\n' "$NI_OUT" | awk -F"$NI_TAB" '$1=="control" {printf "  control: %s and-never-will line(s), %s with an error field, %s of those naming the string, %s unattributed\n", $2, $3, $4, $5}'
 NI_COUNT=$(ni_token "$NI_OUT" COUNT)
 NI_ABSENT=$(ni_token "$NI_OUT" ABSENT)
 printf '  READING 1 (COUNT, observation only, never pass or fail): %s\n' "$NI_COUNT"
