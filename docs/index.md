@@ -37,6 +37,7 @@ themselves — there is no proxy in the request path.
 - [api](./api.md) — the `CompositionDefinition` CRD and the generated Nova CRD kinds.
 - [examples](./examples.md) — the runnable examples under `examples/`.
 - [release](./release.md) — how a tag publishes the chart to GHCR.
+- [release-oci acceptance criteria](./release-oci-acceptance-criteria.md) — the six criteria the shared release path is reviewed against, with attribution.
 - [log](./log.md) — curated history.
 - [llms.txt](./llms.txt) — the version-pinned index of this bundle.
 
