@@ -275,6 +275,61 @@ esc_unattributed() {
   printf '%s\n' "$1" | awk -v r="$ESC_REASON" 'index($0,r) && index($0,"pendingAge") && $0 !~ /og-probe-/ {c++} END {print c+0}'
 }
 
+# ---------------------------------------------------------------------------
+# PER-CR PROVIDER LOG LINES, UNFILTERED. Added after run 46386319894 (upstream
+# unstructured-runtime#148): four marked CRs, two resync passes past the bound,
+# zero escalations, and no way to tell whether the existence check was reached.
+# We do NOT know what that check logs, or whether it logs. So this reader selects
+# on the CR NAME ONLY -- no message, key or phrase -- and prints what it finds.
+# It feeds no token, no judge and no exit code: it is evidence for a reader.
+# ---------------------------------------------------------------------------
+LOGCAP=40       # lines printed per CR
+LOGLINEMAX=1000 # bytes per printed line; a longer line is cut and says so
+
+# crlog_total <logtext> -> count of non-empty provider log lines (the control).
+crlog_total() { printf '%s\n' "$1" | awk 'NF {c++} END {print c+0}'; }
+
+# crlog_control <total> <ns> -> the control line; a zero total is an explicit VOID,
+# never a quiet zero, because then every per-CR count reads the same as "nothing".
+crlog_control() {
+  if [ "$1" -gt 0 ]; then
+    printf '  total provider log lines in %s (control, all deployments): %s\n' "$2" "$1"
+  else
+    printf '  total provider log lines in %s (control, all deployments): 0 -- VOID: the capture is empty, so every per-CR count below means NOTHING (capture broken, not "logged nothing")\n' "$2"
+  fi
+}
+
+# crlog_match <logtext> <crname> -> every line naming the CR EXACTLY: the name must
+# be bounded by non-name characters (name chars are A-Za-z0-9 and -), so
+# og-probe-a never claims a line that only names og-probe-ab. Name compared as a
+# literal string (index), never as a regex.
+crlog_match() {
+  printf '%s\n' "$1" | awk -v n="$2" '
+    NF {
+      s = $0; off = 0
+      while ((i = index(s, n)) > 0) {
+        b = (i + off > 1) ? substr($0, i + off - 1, 1) : ""
+        a = substr(s, i + length(n), 1)
+        if (b !~ /[A-Za-z0-9-]/ && a !~ /[A-Za-z0-9-]/) { print; break }
+        off += i; s = substr(s, i + 1)
+      }
+    }'
+}
+
+# crlog_report <logtext> <crname> <cap> -> "count=N" on the first line, then up to
+# cap lines (each indented, cut at LOGLINEMAX with " [line cut]"), then, if more
+# matched, "[truncated K lines]". count is the MATCHED total, not the printed one.
+crlog_report() {
+  local m c
+  m=$(crlog_match "$1" "$2")
+  c=$(printf '%s\n' "$m" | awk 'NF {c++} END {print c+0}')
+  printf 'count=%s\n' "$c"
+  [ "$c" -gt 0 ] || return 0
+  printf '%s\n' "$m" | awk -v cap="$3" -v max="$LOGLINEMAX" -v c="$c" '
+    NR <= cap { l = $0; if (length(l) > max) l = substr(l, 1, max) " [line cut]"; print "    | " l }
+    END { if (c > cap) printf "    [truncated %d lines]\n", c - cap }'
+}
+
 # starting_values <logtext> -> one createOutcomeUnresolvedAfter per Starting line.
 starting_values() {
   local l v
@@ -575,6 +630,35 @@ self_test() {
   t "log: escalation-shaped line naming no probe CR is counted unattributed" 1 \
     "$(esc_unattributed '{"message":"CreateOutcomeUnresolved","pendingAge":"16m"}'$'\n'"$LJ")"
   t "log: unattributed is 0 when every line names a probe CR" 0 "$(esc_unattributed "$LJ")"
+  # PER-CR PROVIDER LOG LINES (unfiltered, name-only). Fixtures are deliberately
+  # NOT escalation-shaped: the reader must not depend on any message or key.
+  local CL CB
+  CL='{"level":"info","msg":"reconciling","name":"og-probe-a"}
+{"level":"info","msg":"checking existence","name":"og-probe-ab"}
+plain text line mentioning og-probe-a at end og-probe-a
+og-probe-a is first on this line
+{"level":"debug","name":"og-probe-b","x":"og-probe-a-b"}'
+  t "crlog: lines present for a CR (prefix-named CR's line excluded, either end)" "count=3" "$(crlog_report "$CL" og-probe-a 40 | sed -n 1p)"
+  t "crlog: a line is printed verbatim under its count" '    | {"level":"info","msg":"checking existence","name":"og-probe-ab"}' \
+    "$(crlog_report "$CL" og-probe-ab 40 | sed -n 2p)"
+  t "crlog: no lines for a CR while others have lines -> count=0 and nothing else" "count=0" "$(crlog_report "$CL" og-probe-zzz 40)"
+  t "crlog: PREFIX name does not claim the longer name's line" "count=1" "$(crlog_report "$CL" og-probe-b 40 | sed -n 1p)"
+  t "crlog: a longer name does not claim the shorter's lines" "count=1" "$(crlog_report "$CL" og-probe-ab 40 | sed -n 1p)"
+  t "crlog: a name followed by -suffix inside a value is not the CR" "0" "$(crlog_match 'x og-probe-a-b y' og-probe-a | wc -l | tr -d ' ')"
+  t "crlog: total control counts non-empty lines" 5 "$(crlog_total "$CL")"
+  t "crlog: total control is 0 for an empty log (the VOID case)" 0 "$(crlog_total '')"
+  t "crlog: total control is 0 for a whitespace-only log" 0 "$(crlog_total $'\n  \n')"
+  t "crlog: control line with a non-zero total carries no VOID" 0 "$(crlog_control 7 ns | grep -c VOID)"
+  t "crlog: control line with a zero total is an explicit VOID" 1 "$(crlog_control 0 ns | grep -c 'VOID: the capture is empty')"
+  t "crlog: a name PRECEDED by name characters is not the CR (x-og-probe-a)" 0 "$(crlog_match 'x-og-probe-a end' og-probe-a | wc -l | tr -d ' ')"
+  t "crlog: a rejected first hit does not hide an exact second hit on the same line" 1 "$(crlog_match 'og-probe-ab then og-probe-a.' og-probe-a | wc -l | tr -d ' ')"
+  CB=$(for i in $(seq 1 45); do printf '{"name":"og-probe-a","i":%s}\n' "$i"; done)
+  t "crlog: past the cap, count is the MATCHED total" "count=45" "$(crlog_report "$CB" og-probe-a 40 | sed -n 1p)"
+  t "crlog: past the cap, exactly cap lines are printed" 40 "$(crlog_report "$CB" og-probe-a 40 | grep -c '^    | ')"
+  t "crlog: past the cap, the marker names the remainder" "    [truncated 5 lines]" "$(crlog_report "$CB" og-probe-a 40 | grep -F '[truncated')"
+  t "crlog: at the cap there is NO truncation marker" 0 "$(crlog_report "$CB" og-probe-a 45 | grep -cF '[truncated')"
+  t "crlog: an over-long line is cut and says so" "yes" \
+    "$(crlog_report "$(printf '{"name":"og-probe-a","p":"%s"}' "$(head -c 1500 /dev/zero | tr '\0' x)")" og-probe-a 40 | grep -qF '[line cut]' && echo yes || echo no)"
   t "Starting: 0s is read as 0s" 0s "$(starting_values "$NOESC")"
   t "Starting: explicit value" "20m" "$(starting_values '{"message":"Starting.","createOutcomeUnresolvedAfter":"20m"}')"
   t "Starting: a Starting line WITHOUT the key yields nothing (pre-1.4.0 or unreadable)" "" \
@@ -926,6 +1010,17 @@ while IFS= read -r k; do
   printf '  %-34s   judge: %s\n' "" "$judge"
 done < <(kinds)
 printf '  fleet shape read: marked=%s unmarked=%s (peer-reported expectation 4 and 2; a different shape is reported, not asserted)\n' "$n_marked" "$n_unmarked"
+
+say "PER-CR PROVIDER LOG LINES (every line naming the CR; no message filter; evidence only, feeds no verdict)"
+printf '  Selection is by exact CR name alone. count=0 with a non-zero total means the controllers logged nothing naming that CR.\n'
+TOTAL_LOG=$(crlog_total "$LOGALL")
+crlog_control "$TOTAL_LOG" "$NS"
+while IFS= read -r k; do
+  n=$(cr_name "$k")
+  rep=$(crlog_report "$LOGALL" "$n" "$LOGCAP")
+  printf '  %-34s provider log lines naming this CR: %s%s\n' "$k/$n" "$(printf '%s\n' "$rep" | sed -n 1p)" "$([ "$TOTAL_LOG" -gt 0 ] || printf "  (VOID: total is 0)")"
+  printf '%s\n' "$rep" | sed -n '2,$p'
+done < <(kinds)
 
 say "VERDICT"
 v=$(verdict "${tokens[@]}")
