@@ -92,6 +92,7 @@ without failing. Keep the commands here in the same form CI invokes them.
     python3 hack/validate-prerelease-channel.py    # mutates prerelease.yaml; every mutation must be caught
     bash hack/probe-extension-passthrough.sh --self-test
     bash hack/probe-observed-generation.sh --self-test
+    python3 hack/drift-empty-arm.py --self-test
     python3 hack/check-doc-rendering.py    # needs network + gh auth, not a cluster
                                            # exit 2 is VOID, never a pass
     python3 hack/check-regex-portability.py
