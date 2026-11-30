@@ -145,6 +145,26 @@ jobs:
             oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
             --version "$OASGEN_VERSION" -n "$NS" --wait --timeout 10m
 
+      # The job NAME carries the requested version, which makes it a label. This
+      # reads the installed chart versions back from helm and refuses a mismatch
+      # before anything is rendered or fingerprinted, so a recorded field count
+      # can never sit under a version that was not the one installed. Same
+      # mechanism as observed-generation-arm.yaml; the comparison lives in
+      # hack/assert-installed-oasgen.py so its --self-test (validate.yaml) can
+      # fail it on purpose.
+      - name: Prove which oasgen-provider is installed
+        if: env.SMOKE_ACTIVE == 'true'
+        run: |
+          set -uo pipefail
+          export LC_ALL=C
+          rc=0
+          helm list -n "$NS" -o json > /tmp/helm-list.json || rc=$?
+          [ "$rc" -eq 0 ] || { echo "::error::helm list failed (rc=$rc)"; exit 1; }
+          rc=0
+          python3 hack/assert-installed-oasgen.py --requested "$OASGEN_VERSION" --helm-list /tmp/helm-list.json > /tmp/proof.out || rc=$?
+          cat /tmp/proof.out
+          exit "$rc"
+
       - name: Install this chart against an unroutable endpoint
         if: env.SMOKE_ACTIVE == 'true'
         run: |

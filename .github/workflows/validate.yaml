@@ -176,6 +176,11 @@ jobs:
       # approves a bad asset, or blocks a good one) cannot be undone quietly. The self-test runs the real command line
       # on a passing fixture (the repo's own CompositionDefinition, stamped) and one failing fixture per check, each
       # required to be refused for its own reason only. Offline; well under a second.
+      # The negative control for smoke.yaml's "Prove which oasgen-provider is installed": a mismatched
+      # requested/installed pair must exit non-zero, a matched pair zero, and a no-op comparison must be caught.
+      - name: assert-installed-oasgen.py, offline self-test (--self-test)
+        run: python3 hack/assert-installed-oasgen.py --self-test
+
       - name: assert-release-cd.py, offline self-test (--self-test)
         run: python3 hack/assert-release-cd.py --self-test
 
