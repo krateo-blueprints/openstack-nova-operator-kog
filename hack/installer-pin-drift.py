@@ -46,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 INSTALLER = "krateo-platformops/installer"
 PINS_PATH = "chart/files/component-pins.yaml"
@@ -92,8 +93,33 @@ def gh_run(args):
 
 # ---------------------------------------------------------------- readers ---
 
+ATTEMPTS = 3
+BACKOFF = (5, 15)          # seconds before attempt 2 and 3
+sleep = time.sleep         # replaced in the self-test
+
+
+def fetch(gh, args):
+    """A NETWORK read, retried: only a non-zero rc is retried.
+
+    "GitHub was briefly unreachable" and "the pins file is unreadable" are
+    different facts, and only the second needs a human. Everything after a
+    successful fetch (YAML, missing record, disagreement, matrix shape) is
+    deterministic and is NOT retried; it voids on the first read.
+    Returns the last (rc, out, err); the caller voids on a persistent rc != 0.
+    """
+    rc, out, err = 1, "", "no attempt made"
+    for i in range(ATTEMPTS):
+        rc, out, err = gh(args)
+        if rc == 0:
+            return rc, out, err
+        if i < ATTEMPTS - 1:
+            print(f"  fetch failed (rc={rc}), attempt {i + 1}/{ATTEMPTS}; "
+                  f"retrying in {BACKOFF[i]}s", file=sys.stderr)
+            sleep(BACKOFF[i])
+    return rc, out, f"{err} (after {ATTEMPTS} attempts)"
+
 def newest_tag(gh):
-    rc, out, err = gh(["api", f"repos/{INSTALLER}/tags?per_page=100"])
+    rc, out, err = fetch(gh, ["api", f"repos/{INSTALLER}/tags?per_page=100"])
     if rc != 0:
         raise Void(f"could not list {INSTALLER} tags (rc={rc}): {err.strip()[:160]}")
     try:
@@ -153,8 +179,8 @@ def parse_pins(text):
 def read_installer(gh):
     """-> (tag, version). Reads the pins file AT the newest tag."""
     tag = newest_tag(gh)
-    rc, out, err = gh(["api", "-H", "Accept: application/vnd.github.raw",
-                       f"repos/{INSTALLER}/contents/{PINS_PATH}?ref={tag}"])
+    rc, out, err = fetch(gh, ["api", "-H", "Accept: application/vnd.github.raw",
+                              f"repos/{INSTALLER}/contents/{PINS_PATH}?ref={tag}"])
     if rc != 0:
         raise Void(f"could not fetch {PINS_PATH} at {tag} (rc={rc}): {err.strip()[:160]}")
     if not out.strip():
@@ -320,22 +346,32 @@ def _smoke_yaml(arm="0.98.0", literal=True):
 
 
 def _fake_gh(tags='[{"name":"0.3.9"},{"name":"0.3.10"},{"name":"junk"}]',
-             pins=None, tags_rc=0, pins_rc=0, log=None):
+             pins=None, tags_rc=0, pins_rc=0, log=None, tags_fail_first=0,
+             pins_fail_first=0, counts=None):
     pins = _pins_yaml() if pins is None else pins
+    counts = counts if counts is not None else {}
 
     def gh(args):
         if log is not None:
             log.append(list(args))
         joined = " ".join(args)
         if "/tags" in joined:
+            counts["tags"] = counts.get("tags", 0) + 1
+            if counts["tags"] <= tags_fail_first:
+                return 1, "", "502 transient"
             return tags_rc, tags, "boom" if tags_rc else ""
         if "/contents/" in joined:
+            counts["pins"] = counts.get("pins", 0) + 1
+            if counts["pins"] <= pins_fail_first:
+                return 1, "", "502 transient"
             return pins_rc, pins, "boom" if pins_rc else ""
         return 1, "", "unexpected call " + joined
     return gh
 
 
 def self_test():
+    global sleep
+    sleep = lambda _s: None                                    # no real waiting
     checks = []
 
     def t(name, want, got):
@@ -390,6 +426,37 @@ def self_test():
     }
     for name, (gh, sm) in void_cases.items():
         t(name, "void", v(gh, sm))
+
+    # RETRY. The first two arms are what prove the retry is REACHABLE; the rest
+    # prove it is bounded and does not retry deterministic failures.
+    c = {}
+    t("tag list failing twice then succeeding reaches AGREE, not VOID", "agree",
+      v(_fake_gh(tags_fail_first=2, counts=c), smoke_ok))
+    t("  ...and it really took 3 tag fetches", 3, c.get("tags"))
+    c = {}
+    t("pins fetch failing twice then succeeding reaches MISMATCH, not VOID", "mismatch",
+      v(_fake_gh(pins=_pins_yaml("0.99.0", "0.99.0"), pins_fail_first=2, counts=c), smoke_ok))
+    t("  ...and it really took 3 pins fetches", 3, c.get("pins"))
+    c = {}
+    t("tag list failing ALL attempts still voids", "void",
+      v(_fake_gh(tags_rc=1, counts=c), smoke_ok))
+    t("  ...after exactly 3 attempts, no more", 3, c.get("tags"))
+    c = {}
+    t("pins fetch failing ALL attempts still voids", "void",
+      v(_fake_gh(pins_rc=1, counts=c), smoke_ok))
+    t("  ...after exactly 3 attempts, no more", 3, c.get("pins"))
+    c = {}
+    t("a persistent failure on the 3rd attempt boundary (fails 3 times) voids", "void",
+      v(_fake_gh(pins_fail_first=3, counts=c), smoke_ok))
+    c = {}
+    v(_fake_gh(pins="a: [unclosed\n  - : :", counts=c), smoke_ok)
+    t("a YAML parse failure is NOT retried (1 pins fetch)", 1, c.get("pins"))
+    c = {}
+    v(_fake_gh(tags="<html>", counts=c), smoke_ok)
+    t("an unparseable tag list is NOT retried (1 tag fetch)", 1, c.get("tags"))
+    c = {}
+    v(_fake_gh(pins=_pins_yaml("0.98.0", "0.97.0"), counts=c), smoke_ok)
+    t("a provider/crds disagreement is NOT retried (1 pins fetch)", 1, c.get("pins"))
 
     # The three outcomes must stay distinguishable all the way to the reporter,
     # and a void must NEVER map to something that files a drift issue.
