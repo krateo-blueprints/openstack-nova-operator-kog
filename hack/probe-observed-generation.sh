@@ -1247,6 +1247,7 @@ NS="${3:-krateo-system}"
 # `exit 1` also exit 1. The only legitimate exit 1 is `exit "$final"` at the bottom, which sets
 # VERDICT_REACHED first; an exit 1 without it is an instrument failure and is rewritten to 3 (VOID).
 VERDICT_REACHED=""
+# shellcheck disable=SC2329  # invoked indirectly by the `trap crash_guard EXIT` line directly below; shellcheck cannot follow a trap handler
 crash_guard() {
   local rc=$?
   if [ "$rc" -eq 1 ] && [ -z "$VERDICT_REACHED" ]; then

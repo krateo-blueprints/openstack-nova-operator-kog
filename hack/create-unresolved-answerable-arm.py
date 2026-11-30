@@ -320,7 +320,10 @@ def starting_names(ctl_text):
     for l in (ctl_text or "").splitlines():
         if "Starting" in l:
             n = kv(l, "deploymentName")
-            if n is not None:
+            # EMPTY IS UNAVAILABLE, NOT A NAME. oasgen 1.5.1 logs "deploymentName":"" on every
+            # Starting. line (measured on run 46437783426 and every capture before it): the key is
+            # present and the VALUE is empty. Presence was mistaken for usefulness once already.
+            if n is not None and n.strip() != "":
                 names.add(n)
     return sorted(names)
 
@@ -513,7 +516,7 @@ def judge_control(reqs, samples, events, ctl, bound_s, resync_s):
     return rep
 
 
-def analyse(reqs, samples, events_obj, ctl, requested, window_s):
+def analyse(reqs, samples, events_obj, ctl, requested, window_s, ctl_deployments=None):
     """-> (report, rc). Any of reqs/samples/ctl None means UNREAD."""
     rep = {"arms": [], "notes": []}
     if reqs is None or samples is None:
@@ -534,10 +537,24 @@ def analyse(reqs, samples, events_obj, ctl, requested, window_s):
         return rep, EXIT_VOID
     names = starting_names(ctl)
     rep["controllers"] = names
-    if len(names) != 1 or not re.search(r"volume-?attachment", names[0], re.I):
+    if names:
+        # the name IS populated: it must be exactly one volume-attachment controller.
+        if len(names) != 1 or not re.search(r"volume-?attachment", names[0], re.I):
+            rep["verdict"] = "VOID"
+            rep["why"] = "the Starting. deploymentName values are %s: exactly one volume-attachment controller was expected, so the log may be another deployment's" % names
+            return rep, EXIT_VOID
+        rep["attribution"] = "by-deploymentName"
+    elif ctl_deployments == 1:
+        # UNAVAILABLE (empty/absent on every Starting. line): attribute by the collection pattern,
+        # which is only sound if EXACTLY ONE deployment matched it.
+        rep["attribution"] = "by-pattern (deploymentName unavailable)"
+    else:
         rep["verdict"] = "VOID"
-        rep["why"] = "the Starting. deploymentName values are %s: exactly one volume-attachment controller was expected, so the log may be another deployment's" % names
+        rep["why"] = ("deploymentName is unavailable on every Starting. line and the number of deployments matching the "
+                      "collection pattern is %s, not exactly 1: the log cannot be attributed to the volume-attachment controller"
+                      % ("UNKNOWN" if ctl_deployments is None else ctl_deployments))
         return rep, EXIT_VOID
+    rep["notes"].append("controller attribution: %s" % rep["attribution"])
     bounds, resyncs = starting_info(ctl)
     st, bound_s, resync_s, note = bound_gate(requested, bounds, resyncs)
     rep["bound_gate"] = "%s: %s" % (st, note)
@@ -734,8 +751,8 @@ def self_test():
         if not ok:
             fails.append(name)
 
-    def run(**kw):
-        rep, rc = analyse(*_fixture(**kw))
+    def run(deployments=None, **kw):
+        rep, rc = analyse(*_fixture(**kw), ctl_deployments=deployments)
         return rep, rc
 
     def verdicts(rep):
@@ -843,6 +860,18 @@ def self_test():
     t("Starting. names a non-volume-attachment deployment -> VOID", "VOID", rep["verdict"])
     rep, rc = run(extra_ctl='{"message":"Starting.","createOutcomeUnresolvedAfter":60000000000,"resyncInterval":180000000000,"deploymentName":"other-volume-attachment-controller"}\n')
     t("two different deploymentNames -> VOID", "VOID", rep["verdict"])
+    rep, rc = run(dname="", deployments=1)
+    t("EMPTY deploymentName + exactly one pattern match -> proceeds, attributed by-pattern", ("by-pattern (deploymentName unavailable)", "OK"),
+      (rep.get("attribution"), rep.get("verdict")))
+    rep, rc = run(dname="", deployments=2)
+    t("EMPTY deploymentName + TWO pattern matches -> VOID", ("VOID", True), (rep["verdict"], "not exactly 1" in rep["why"]))
+    rep, rc = run(dname="")
+    t("EMPTY deploymentName + match count UNKNOWN -> VOID, never a silent fallback", ("VOID", True), (rep["verdict"], "UNKNOWN" in rep["why"]))
+    rep, rc = run(dname="nova-cua-server-controller", deployments=1)
+    t("a NON-EMPTY deploymentName that does not match stays VOID even with one pattern match", "VOID", rep["verdict"])
+    rep, rc = run(dname="nova-cua-volume-attachment-controller", deployments=None)
+    t("a populated matching deploymentName needs no count, attributed by-deploymentName", "by-deploymentName", rep.get("attribution"))
+    t("starting_names ignores empty values", [], starting_names('{"message":"Starting.","deploymentName":""}\n'))
     t("resyncInterval 180000000000 ns reads as 180s", 180, dur_seconds("180000000000"))
     rep, rc = run(resync="")
     t("no resyncInterval on Starting. -> VOID, not a hardcoded 180", "VOID", rep["verdict"])
@@ -1101,7 +1130,13 @@ def _main(argv):
             except ValueError:
                 ev = None
         ctl = read_text(a["ctl-log"]) if "ctl-log" in a else None
-        rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"])
+        nd = None
+        if "ctl-deployments" in a:
+            try:
+                nd = int(a["ctl-deployments"])
+            except ValueError:
+                nd = None
+        rep, rc = analyse(load_jsonl(a["mock-log"]), load_jsonl(a["samples"]), ev, ctl, a["bound"], a["window"], nd)
         print_report(rep)
         # SENTINEL: printed only after the analysis ran to the end; the workflow reads an exit 1 as a
         # FINDING only when this line is present.

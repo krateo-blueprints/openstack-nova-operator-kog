@@ -274,10 +274,15 @@ jobs:
           [ "$rc" = 0 ] || rm -f "$OUT/events.json"
           : > "$OUT/ctl.log"
           n=0
+          m=0
           for d in $(kubectl -n "$NS" get deploy -o name | grep -iE 'volume|attachment' || true); do
+            m=$((m+1))
             kubectl -n "$NS" logs "$d" >> "$OUT/ctl.log" 2>&1 && n=$((n+1))
           done
-          echo "controller logs read from $n deployment(s)"
+          echo "controller logs read from $n of $m matching deployment(s)"
+          # deploymentName is EMPTY on every Starting. line at oasgen 1.5.1 (measured, run 46437783426), so the
+          # analysis attributes by this pattern and needs the count of deployments that matched it.
+          if [ "$n" = "$m" ]; then printf '%s\n' "$m" > "$OUT/ctl.deployments"; fi
           [ "$n" -gt 0 ] || rm -f "$OUT/ctl.log"
 
       - name: Verdict (VOID / FINDING / PASS / MEASURED are distinct)
@@ -287,6 +292,7 @@ jobs:
           args=(--mock-log "$OUT/mock.log" --samples "$OUT/samples.jsonl" --bound "$REQUESTED_BOUND" --window "$WINDOW_S")
           [ -e "$OUT/events.json" ] && args+=(--events "$OUT/events.json")
           [ -e "$OUT/ctl.log" ] && args+=(--ctl-log "$OUT/ctl.log")
+          [ -s "$OUT/ctl.deployments" ] && args+=(--ctl-deployments "$(cat "$OUT/ctl.deployments")")
           rc=0
           python3 "$ARM" analyse "${args[@]}" > "$OUT/verdict.txt" || rc=$?
           cat "$OUT/verdict.txt"
