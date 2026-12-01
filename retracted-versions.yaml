@@ -1,0 +1,51 @@
+# RETRACTED VERSIONS OF THIS REPOSITORY'S CHART. AN EMPTY LIST IS A STATEMENT.
+#
+# `retracted: []` means this repository has retracted NO published version. That
+# is a declaration, not a placeholder. An ABSENT file would mean "no
+# information", and a consumer cannot tell that apart from "nothing retracted":
+# both look like a pin with nothing against it. The file exists, and is empty on
+# purpose, so that the two cases stop being indistinguishable.
+#
+# WHO READS IT. A pinning consumer fetches this file from the root of this
+# repository's default branch and refuses a pin on any version listed here, so
+# nothing depends on anyone having been told. The path is therefore fixed: do
+# not move or rename it.
+#
+# WHY IT IS NEEDED AT ALL. A published chart version cannot be withdrawn. It
+# stays in the registry and looks like any other release. Measured 2026-12-01:
+# two versions retracted by another publisher (kagent 0.1.25 and 0.1.26) were
+# both still pullable. A retraction almost always leaves the version pullable,
+# which is exactly why the declaration has to live somewhere other than the
+# registry.
+#
+# WHAT THIS REPOSITORY PUBLISHES, so the scope of "nothing retracted" is
+# explicit: ONE chart, `openstack-nova-operator-kog`, built from `chart/` and
+# pushed to `oci://ghcr.io/krateo-blueprints/charts`, with
+# `index_channel: blueprints`. An entry here can only concern that chart.
+#
+# THE ENTRY SCHEMA, for whoever adds the first real entry. Each entry carries:
+#
+#   - version: X              # EITHER a single version ...
+#     versions: [X, Y, Z]     # ... OR an explicit list -- NEVER both, and
+#                             # NEITHER may be empty.
+#     charts: [openstack-nova-operator-kog]
+#     use: W                  # the version to pin INSTEAD
+#     reason: >-              # see below
+#
+# (Write `version` and `versions` as alternatives; the sketch above shows both
+# only to name them. An entry with both, or with an empty one, is malformed.)
+#
+# A RANGE IS WRITTEN AS THE EXPLICIT LIST OF ITS VERSIONS, never as bounds. A
+# bound such as ">=1.2.0 <1.4.0" makes the reader guess which versions were
+# really published in between, and guessing is how a good version gets refused.
+#
+# THE REASON MUST SEPARATE WHAT WAS MEASURED FROM WHAT WAS INFERRED. Say which
+# behaviour was observed, on which version, and how; then say separately what is
+# only believed to follow from it. A reader deciding whether to override the
+# retraction needs to know which half they are overriding.
+#
+# DO NOT LIST A VERSION MERELY BECAUSE IT WAS SUPERSEDED. A version that a better
+# one replaced is not retracted: listing it would claim it is worse than its
+# neighbours, and that is a claim about the version, not about the release
+# order. This list is for versions that must not be pinned, not for old ones.
+retracted: []
