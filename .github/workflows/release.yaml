@@ -153,7 +153,7 @@ jobs:
     secrets:
       # Checked for presence and shape only and never used by release-oci itself; the index
       # publisher it calls receives it. A green check does NOT prove the token is valid or scoped.
-      charts_publish_token: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+      charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}
 
   # THE STAMPED CompositionDefinition ON THE GITHUB RELEASE. It is applied by hand, so a copy that
   # only exists inside the chart archive helps nobody -- and this is the one mutating step that
