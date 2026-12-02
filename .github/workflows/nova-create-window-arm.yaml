@@ -278,8 +278,8 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          kubectl -n "$NS" get instances.nova.openstack.krateo.io,deploy -o wide 2>&1 | tail -20 || true
-          dep=$(kubectl -n "$NS" get deploy -o name 2>/dev/null | grep -m1 -i instance || true)
+          kubectl -n "$NS" get instances.nova.openstack.krateo.io,deployments.apps -o wide 2>&1 | tail -20 || true
+          dep=$(kubectl -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 -i instance || true)
           if [ -n "$dep" ]; then kubectl -n "$NS" logs "$dep" --tail=80 2>&1 || true; fi
 
       - name: Keep the raw record

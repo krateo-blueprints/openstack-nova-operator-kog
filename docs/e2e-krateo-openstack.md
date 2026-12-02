@@ -287,7 +287,7 @@ shows the `POST /servers → 202` whose timestamp matches the VM's creation
 time, then the polling `GET`s:
 
 ```bash
-kubectl logs -n krateo-system deploy/nova-kog-server-controller | grep '/servers'
+kubectl logs -n krateo-system deployments.apps/nova-kog-server-controller | grep '/servers'
 # "POST /servers" 202 ...
 # "GET /servers/<id>" 200 ...   (controller polling what it created)
 ```
@@ -321,7 +321,7 @@ The reverse path: deleting the `Instance` CR makes the operator issue
 kubectl delete instances.nova.openstack.krateo.io kog-demo-1 -n krateo-system
 # ...wait a few seconds...
 osc server list --name kog-demo-1 -f value -c Name   # (empty — gone)
-kubectl logs -n krateo-system deploy/nova-kog-server-controller | grep 'DELETE /servers'
+kubectl logs -n krateo-system deployments.apps/nova-kog-server-controller | grep 'DELETE /servers'
 # "DELETE /servers/<id> HTTP/1.1" 204 ...
 ```
 

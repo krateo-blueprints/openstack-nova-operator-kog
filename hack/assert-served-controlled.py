@@ -59,7 +59,7 @@ I had dropped the resource.
 
 Usage:
     kubectl get crd -o json                              > /tmp/crds.json
-    kubectl -n <ns> get deploy -o json                   > /tmp/deploys.json
+    kubectl -n <ns> get deployments.apps -o json                   > /tmp/deploys.json
     kubectl -n <ns> get restdefinitions.ogen.krateo.io -o json > /tmp/rds.json
     hack/assert-served-controlled.py /tmp/crds.json /tmp/deploys.json /tmp/rds.json
     hack/assert-served-controlled.py --self-test

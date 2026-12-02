@@ -240,7 +240,7 @@ cond_field() { # <name> <type> <status|reason>
 # paid for. Empty is UNREAD and is reported as such; it is never defaulted to 180.
 resync_seconds() {
   local dep ns
-  dep="$(kubectl -n "$NS" get deploy -o name 2>/dev/null | grep -m1 -i instance)" || return 1
+  dep="$(kubectl -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 -i instance)" || return 1
   [ -n "$dep" ] || return 1
   ns="$(kubectl -n "$NS" logs "$dep" --tail=-1 2>/dev/null \
         | sed -n 's/.*"resyncInterval":\([0-9][0-9]*\).*/\1/p' | head -1)"
@@ -269,7 +269,7 @@ stop_controller() {
   # Without this, a direct vendor DELETE under a live CR is answered by the
   # controller CREATING A REPLACEMENT.
   local d
-  for d in $(kubectl -n "$NS" get deploy -o name 2>/dev/null | grep -i instance || true); do
+  for d in $(kubectl -n "$NS" get deployments.apps -o name 2>/dev/null | grep -i instance || true); do
     kubectl -n "$NS" scale "$d" --replicas=0 >/dev/null 2>&1 || true
   done
 }
@@ -384,7 +384,7 @@ PY
   fi
   # the controller's own log, for the PASS CLASSIFICATION (queuedAt is bound onto
   # every line of an event at v1.34.0+, at any log level, with no debug flag)
-  ctl_dep="$(kubectl -n "$NS" get deploy -o name 2>/dev/null | grep -m1 -i instance || true)"
+  ctl_dep="$(kubectl -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 -i instance || true)"
   if [ -n "$ctl_dep" ]; then
     kubectl -n "$NS" logs "$ctl_dep" --tail=-1 > "$d/controller.log" 2> "$d/controller.log.err" || \
       echo "draw $n: controller log read failed (the pass is UNREAD)" >&2

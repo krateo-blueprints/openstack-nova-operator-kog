@@ -340,8 +340,8 @@ if grep -aq '__TARGET_HOST__\|__FAKE_ID__' /tmp/probe-redirect.yaml; then
   that would produce a false 'did not follow' verdict"
 fi
 K -n "$NS" apply -f /tmp/probe-redirect.yaml >/dev/null
-K -n "$NS" rollout status deploy/mocknova --timeout=180s >/dev/null
-K -n "$NS" rollout status deploy/redirect-target --timeout=180s >/dev/null
+K -n "$NS" rollout status deployments.apps/mocknova --timeout=180s >/dev/null
+K -n "$NS" rollout status deployments.apps/redirect-target --timeout=180s >/dev/null
 ok "A (mocknova) and B (redirect-target) are up"
 
 say "PRECONDITION: B must be reachable, must log, AND must detect a header"
@@ -360,7 +360,7 @@ K -n "$NS" run preflight --rm -i --restart=Never --image=curlimages/curl:8.11.0 
   -H "${PREFLIGHT_HEADER_NAME}: ${PREFLIGHT_SENTINEL}" \
   "http://${TARGET_HOST}/v2.1/flavors" >/dev/null 2>&1 || true
 sleep 3
-PRE_LINE=$(K -n "$NS" logs deploy/redirect-target --tail=-1 2>/dev/null \
+PRE_LINE=$(K -n "$NS" logs deployments.apps/redirect-target --tail=-1 2>/dev/null \
              | grep -a 'probe-preflight' || true)
 if [ -z "$PRE_LINE" ]; then
   void "B did not log the pre-flight, so B cannot be used as ground truth. 'No credential reached B' would be indistinguishable from 'B was never reachable'."
@@ -494,7 +494,7 @@ sleep 240
 # checked, and a failed read VOIDs instead of concluding.
 say "A's log -- RAW, IN ORDER. Did the controller get the 302 at all?"
 LOGERR=$(mktemp)
-A_LOG=$(K -n "$NS" logs deploy/mocknova --tail=-1 2>"$LOGERR") || {
+A_LOG=$(K -n "$NS" logs deployments.apps/mocknova --tail=-1 2>"$LOGERR") || {
   void "could not read A's log (kubectl exit $?). Nothing was measured -- and note
     this is NOT the same as 'the controller never POSTed to A', which is the
     message an empty log used to produce. kubectl said:
@@ -503,7 +503,7 @@ A_LOG=$(K -n "$NS" logs deploy/mocknova --tail=-1 2>"$LOGERR") || {
 printf '%s\n' "$A_LOG" | grep -a 'HTTP/1' | sed 's/^/    /' || true
 
 say "B's log -- GROUND TRUTH. Subject traffic only."
-B_RAW=$(K -n "$NS" logs deploy/redirect-target --tail=-1 2>"$LOGERR") || {
+B_RAW=$(K -n "$NS" logs deployments.apps/redirect-target --tail=-1 2>"$LOGERR") || {
   void "could not read B's log (kubectl exit $?). An unreadable B log reads exactly
     like 'B received no subject request', which this script would otherwise
     report as OUTCOME=refused. That is a false negative on a credential leak.

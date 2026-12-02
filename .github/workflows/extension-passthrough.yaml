@@ -86,5 +86,5 @@ jobs:
         run: |
           set -uo pipefail
           kubectl -n "$NS" get restdefinition ext-probe -o yaml 2>&1 | tail -40 || true
-          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 oasgen-provider || true)
+          dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 oasgen-provider || true)
           [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=80 || echo "no provider deployment found"

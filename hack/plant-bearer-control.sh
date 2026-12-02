@@ -286,7 +286,7 @@ CANI=unread
 # restdefinition.go:601 / deploy.go:27 -- second-hand), with no plural anywhere.
 # The name is NOT asserted here either: the label the asset sets is the stable
 # contract, and what comes back is READ and printed. An empty answer stays `unread`.
-DEPS=$(K -n "$BNS" get deploy -l app.kubernetes.io/component=controller -o name 2>/dev/null || true)
+DEPS=$(K -n "$BNS" get deployments.apps -l app.kubernetes.io/component=controller -o name 2>/dev/null || true)
 echo "  controller Deployment(s) in $BNS by label app.kubernetes.io/component=controller: ${DEPS:-<none>}"
 DEP=$(pick_controller "$DEPS")
 if [ -n "$DEP" ]; then

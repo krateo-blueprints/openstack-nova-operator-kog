@@ -193,6 +193,6 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 flavor-controller || true)
+          dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 flavor-controller || true)
           [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=120 || echo "no flavor controller found"
           kubectl -n "$NS" get events --sort-by=.lastTimestamp | tail -30 || true

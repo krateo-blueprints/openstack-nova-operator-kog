@@ -206,7 +206,7 @@ jobs:
             selector: { app: drift-mock }
             ports: [ { port: 8080, targetPort: 8080 } ]
           EOF
-          kubectl -n "$NS" rollout status deploy/drift-mock --timeout=180s
+          kubectl -n "$NS" rollout status deployments.apps/drift-mock --timeout=180s
           # shellcheck source=hack/lib/wait.sh
           source hack/lib/wait.sh
           _ep() { [ "$(kubectl -n "$NS" get endpoints drift-mock -o jsonpath='{range .subsets[*]}{range .addresses[*]}{.ip}{"\n"}{end}{end}' | grep -c .)" -ge 1 ]; }
@@ -218,7 +218,7 @@ jobs:
         run: |
           set -uo pipefail
           export LC_ALL=C
-          get() { kubectl -n "$NS" exec deploy/drift-mock -- python -c \
+          get() { kubectl -n "$NS" exec deployments.apps/drift-mock -- python -c \
             "import urllib.request as u;print(u.urlopen(u.Request('http://127.0.0.1:8080/v2.1/p/$1',headers={'User-Agent':'drift-arm-selfcheck'})).read().decode())"; }
           rc=0; sa=$(get os-quota-sets/tenant-subj-a) || rc=$?
           [ "$rc" = 0 ] || { echo "::error::VOID -- the stand-in did not answer (rc $rc)"; exit 2; }
@@ -314,14 +314,14 @@ jobs:
           set -uo pipefail
           mkdir -p "$OUT"
           rc=0
-          kubectl -n "$NS" logs deploy/drift-mock > "$OUT/mock.log" 2> "$OUT/mock.err" || rc=$?
+          kubectl -n "$NS" logs deployments.apps/drift-mock > "$OUT/mock.log" 2> "$OUT/mock.err" || rc=$?
           echo "mock log rc=$rc lines=$(grep -c . "$OUT/mock.log")"
           rc=0
           kubectl -n "$NS" get events -o json > "$OUT/events.json" 2>/dev/null || rc=$?
           [ "$rc" = 0 ] || rm -f "$OUT/events.json"
           : > "$OUT/ctl.log"
           n=0
-          for d in $(kubectl -n "$NS" get deploy -o name | grep -iE 'quota|server-?group' || true); do
+          for d in $(kubectl -n "$NS" get deployments.apps -o name | grep -iE 'quota|server-?group' || true); do
             kubectl -n "$NS" logs "$d" >> "$OUT/ctl.log" 2>&1 && n=$((n+1))
           done
           echo "controller logs read from $n deployment(s)"

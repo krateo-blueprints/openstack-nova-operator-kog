@@ -116,7 +116,7 @@ jobs:
           echo "--- the planted RestDefinitions ---"
           kubectl -n "$NS" get restdefinition -o wide 2>&1 | tail -20 || true
           echo "--- the generated controller Deployments and their pods ---"
-          kubectl -n "$NS" get deploy,pod -o wide 2>&1 | grep -E "lease-|NAME" || true
+          kubectl -n "$NS" get deployments.apps,pod -o wide 2>&1 | grep -E "lease-|NAME" || true
           echo "--- the subject pod's conditions and events ---"
           # The pod is found via its DEPLOYMENT's own selector, not via a guessed
           # label. `-l app.kubernetes.io/instance=lease-subject` was the first
@@ -124,7 +124,7 @@ jobs:
           # prints nothing -- silence that reads exactly like "the pod had no
           # events". Every other diagnostic in these workflows learned the same
           # lesson the same way.
-          sdep=$(kubectl -n "$NS" get deploy -o name | grep -m1 lease-subject || true)
+          sdep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 lease-subject || true)
           if [ -n "$sdep" ]; then
             sel=$(kubectl -n "$NS" get "$sdep" -o jsonpath='{.spec.selector.matchLabels}' \
                   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(",".join("%s=%s"%kv for kv in d.items()))')
@@ -132,7 +132,7 @@ jobs:
             kubectl -n "$NS" describe pod -l "$sel" 2>&1 | tail -40 || true
           else
             echo "no lease-subject Deployment exists; the namespace holds:"
-            kubectl -n "$NS" get deploy -o name 2>&1 || true
+            kubectl -n "$NS" get deployments.apps -o name 2>&1 || true
           fi
           echo "--- did the restore take? ---"
           ssa=""
@@ -147,5 +147,5 @@ jobs:
             echo " restore check is the authority)"
           fi
           echo "--- the provider log ---"
-          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 oasgen-provider || true)
+          dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 oasgen-provider || true)
           [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=60 || echo "no provider deployment found"

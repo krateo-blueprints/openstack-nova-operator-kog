@@ -125,5 +125,5 @@ jobs:
           echo "--- the mock's access log, which is the arm B evidence ---"
           kubectl -n "$NS" logs -l app=vam-mock --tail=60 2>&1 || true
           echo "--- the oasgen-provider log ---"
-          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 oasgen-provider || true)
+          dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 oasgen-provider || true)
           [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=60 || echo "no provider deployment found"

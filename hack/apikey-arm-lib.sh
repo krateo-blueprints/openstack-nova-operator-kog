@@ -64,7 +64,7 @@ probe_label() {
 wait_ready() {
   local ctx="$1" ns="$2" rd=restdefinitions.ogen.krateo.io
   K() { kubectl --context "$ctx" "$@"; }
-  kubectl --context "$ctx" -n "$ns" rollout status deploy/oasgen-provider --timeout=180s \
+  kubectl --context "$ctx" -n "$ns" rollout status deployments.apps/oasgen-provider --timeout=180s \
     || { echo "WAIT FAILED (a statement about the WAIT, not about any version or apiKey): the oasgen-provider rollout never completed"; return 1; }
   # shellcheck disable=SC2329  # invoked by name through wait_for
   have_crd() { K get crd "$rd"; }
@@ -95,7 +95,7 @@ gather_grants() {
   while IFS=$'\t' read -r dep sa; do
     case "$dep" in ""|*oasgen*|*core-provider*|*controller-render*) continue ;; esac
     sas+=(--sa "$ns/${sa:-default}")
-  done < <(kubectl --context "$ctx" -n "$ns" get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null)
+  done < <(kubectl --context "$ctx" -n "$ns" get deployments.apps -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null)
   python3 "$(dirname "${BASH_SOURCE[0]}")/find-broad-secret-grants.py" --dir "$dir" --secret probe-rbac-token "${sas[@]}" > "$out" 2>&1 || true
   rm -rf "$dir"
   return 0

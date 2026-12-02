@@ -1481,14 +1481,14 @@ collect_starting() {
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     starting_values "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
-  done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+  done < <(K -n "$NS" get deployments.apps -o name 2>/dev/null)
 }
 collect_starting_debug() {
   local d
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     starting_debug "$(K -n "$NS" logs "$d" --all-containers --tail=-1 2>&1)"
-  done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+  done < <(K -n "$NS" get deployments.apps -o name 2>/dev/null)
 }
 # shellcheck disable=SC2329  # invoked indirectly, as wait_for's "$@"
 _starting_seen() { [ -n "$(collect_starting)" ]; }
@@ -1601,7 +1601,7 @@ while IFS= read -r d; do
   sv=$(starting_values "$(cat "$lf")")
   [ -z "$sv" ] || starting_all="$starting_all$sv"$'\n'
   [ -z "$sv" ] || printf '    Starting line, createOutcomeUnresolvedAfter=%s  (from the Starting. log line of %s)\n' "$(printf '%s' "$sv" | tr '\n' ',')" "$d"
-done < <(K -n "$NS" get deploy -o name 2>/dev/null)
+done < <(K -n "$NS" get deployments.apps -o name 2>/dev/null)
 [ "$ndeploy" -gt 0 ] || { logs_ok=0; echo "  no deployments listed in $NS: no logs to read"; }
 LOGALL=$(cat "$logdir"/*.log 2>/dev/null || true)
 START_VAL=$(printf '%s' "$starting_all" | sed -n '1p')

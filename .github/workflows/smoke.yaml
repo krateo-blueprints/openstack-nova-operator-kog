@@ -248,7 +248,7 @@ jobs:
         run: |
           set -uo pipefail
           kubectl get crd -o json > /tmp/sc-crds.json
-          kubectl -n "$NS" get deploy -o json > /tmp/sc-deploys.json
+          kubectl -n "$NS" get deployments.apps -o json > /tmp/sc-deploys.json
           kubectl -n "$NS" get restdefinitions.ogen.krateo.io -o json > /tmp/sc-rds.json
           ./hack/assert-served-controlled.py \
             /tmp/sc-crds.json /tmp/sc-deploys.json /tmp/sc-rds.json
@@ -294,7 +294,7 @@ jobs:
           # instrument failure -- the same defect fixed inside the script this
           # arm exercises, left behind in the arm itself.
           listerr=$(mktemp)
-          if ! deploys=$(kubectl -n "$NS" get deploy \
+          if ! deploys=$(kubectl -n "$NS" get deployments.apps \
               -l 'app.kubernetes.io/component=controller,app.kubernetes.io/part-of=krateo' \
               -o name 2>"$listerr"); then
             echo "could not list controller Deployments; this is an INSTRUMENT"
@@ -550,7 +550,7 @@ jobs:
           kubectl -n "$NS" delete configmap chart-tgz --ignore-not-found
           kubectl -n "$NS" create configmap chart-tgz --from-file="$TGZ"
           kubectl -n "$NS" apply -f hack/chartserver.yaml
-          kubectl -n "$NS" rollout status deploy/chartserver --timeout=180s
+          kubectl -n "$NS" rollout status deployments.apps/chartserver --timeout=180s
           # Prove the URL actually serves the archive before asking
           # chart-inspector to fetch it. Otherwise a 404 here would surface much
           # later as an opaque chart-inspector error.

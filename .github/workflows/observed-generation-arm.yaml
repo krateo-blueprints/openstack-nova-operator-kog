@@ -187,7 +187,7 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          kubectl -n "$NS" get deploy -o name || true
-          kubectl -n "$NS" get deploy -o yaml | grep -i resync || echo "no resync flag in any deployment spec"
-          dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 flavor-controller || true)
+          kubectl -n "$NS" get deployments.apps -o name || true
+          kubectl -n "$NS" get deployments.apps -o yaml | grep -i resync || echo "no resync flag in any deployment spec"
+          dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 flavor-controller || true)
           [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=80 || echo "no flavor controller found"

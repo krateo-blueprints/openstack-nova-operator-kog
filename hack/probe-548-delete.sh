@@ -623,7 +623,7 @@ DRYLOG
       *"get crd"*)                  echo crd-exists; return 0 ;;
       *"create configmap"*)         echo "apiVersion: v1"; return 0 ;;
       *"rollout status"*)           return 0 ;;
-      *"logs deploy/mock-548"*)     dry_log; return 0 ;;
+      *"logs deployments.apps/mock-548"*)     dry_log; return 0 ;;
       # THE REAL _curl_in_cluster RUNS, and this answers the pod it creates.
       # An earlier version stubbed _curl_in_cluster itself -- dead code, because
       # the real definition appears later in the file and overrides it. The
@@ -753,9 +753,9 @@ spec:
   selector: { app: mock-548 }
   ports: [ { port: 8080, targetPort: 8080 } ]
 YAML
-K -n "$NS" rollout status deploy/mock-548 --timeout=240s >/dev/null 2>&1 \
+K -n "$NS" rollout status deployments.apps/mock-548 --timeout=240s >/dev/null 2>&1 \
   || void "the mock never became ready. Nothing was measured; check:
-    kubectl -n $NS logs deploy/mock-548"
+    kubectl -n $NS logs deployments.apps/mock-548"
 ok "stateful mock rolled out, readiness gated on /__state answering"
 
 _curl_in_cluster() { # _curl_in_cluster <podname> <url>
@@ -780,7 +780,7 @@ observe_code() { # observe_code <arm> <vendor-id>
     -s -o /dev/null -w '%{http_code}' -A "$PROBE_UA" \
     "http://${HOST}:8080/v2.1/p/flavors/$2" 2>/dev/null | grep -oE '[0-9]{3}' | head -1
 }
-read_records() { K -n "$NS" logs deploy/mock-548 --tail=1000 2>/dev/null | awk "$DELETE_AWK"; }
+read_records() { K -n "$NS" logs deployments.apps/mock-548 --tail=1000 2>/dev/null | awk "$DELETE_AWK"; }
 
 STAGE=$(mktemp -d)
 cp -R chart "$STAGE/chart"
@@ -930,7 +930,7 @@ for cr in probe-548-ok probe-548-x-fail probe-548-x-gone; do
 done
 K -n "$NS" delete "computeflavorconfigurations.${GROUP}" "$CFG" --ignore-not-found >/dev/null 2>&1
 K -n "$NS" delete secret "$SEC" --ignore-not-found >/dev/null 2>&1
-K -n "$NS" delete deploy/mock-548 svc/mock-548 cm/mock-548-src --ignore-not-found >/dev/null 2>&1
+K -n "$NS" delete deployments.apps/mock-548 svc/mock-548 cm/mock-548-src --ignore-not-found >/dev/null 2>&1
 rm -rf "$STAGE"
 
 if [ "$DRY" = "1" ]; then

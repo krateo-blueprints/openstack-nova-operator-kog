@@ -70,7 +70,7 @@ SELECTOR='app.kubernetes.io/component=controller,app.kubernetes.io/part-of=krate
 # Credit to the installer session, who got a 0-of-everything cluster baseline
 # out of kubectl rejecting helm's --kube-context to a suppressed stderr.
 LIST_ERR=$(mktemp)
-DEPLOYS=$(K -n "$NS" get deploy -l "$SELECTOR" -o name 2>"$LIST_ERR")
+DEPLOYS=$(K -n "$NS" get deployments.apps -l "$SELECTOR" -o name 2>"$LIST_ERR")
 LIST_RC=$?
 if [ "$LIST_RC" -ne 0 ]; then
   echo "REFUSING: could not list Deployments in namespace $NS (kubectl exit $LIST_RC)." >&2
@@ -111,7 +111,7 @@ echo "# started $(date -u +%Y-%m-%dT%H:%M:%SZ) -- columns: EVENT NAME UID GENERA
 # properly -- including one isolation run that happened to execute while the
 # Deployments were deleted, where zero lines was right for a second, unrelated
 # reason.
-K -n "$NS" get deploy -l "$SELECTOR" --output-watch-events --watch \
+K -n "$NS" get deployments.apps -l "$SELECTOR" --output-watch-events --watch \
   -o jsonpath='{.type}{" "}{.object.metadata.name}{" "}{.object.metadata.uid}{" "}{.object.metadata.generation}{" "}{.object.metadata.resourceVersion}{" "}{.object.metadata.creationTimestamp}{"\n"}' \
   2>>"$LOG" \
   | grep --line-buffered -- '-controller ' \

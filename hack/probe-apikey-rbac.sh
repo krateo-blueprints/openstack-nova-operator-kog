@@ -317,7 +317,7 @@ trap crash_guard EXIT
 bold "preconditions -- each failure says what it means"
 K version --request-timeout=10s >/dev/null 2>&1 || \
   void "the cluster is not reachable with that kubeconfig/context. Nothing below was measured."
-OASGEN_IMG=$(K -n "$NS" get deploy -l app.kubernetes.io/name=oasgen-provider \
+OASGEN_IMG=$(K -n "$NS" get deployments.apps -l app.kubernetes.io/name=oasgen-provider \
   -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null)
 [ -n "$OASGEN_IMG" ] || void "could not find the oasgen-provider Deployment in $NS, so the version under test is unknown."
 say "oasgen image under test: $OASGEN_IMG"
@@ -334,7 +334,7 @@ say "oasgen image under test: $OASGEN_IMG"
 # shellcheck disable=SC2329  # invoked immediately below
 _running_digest() {
   local pods digests
-  K -n "$NS" rollout status deploy/oasgen-provider --timeout=180s >/dev/null 2>&1 || return 1
+  K -n "$NS" rollout status deployments.apps/oasgen-provider --timeout=180s >/dev/null 2>&1 || return 1
   pods=$(K -n "$NS" get pod -l app.kubernetes.io/name=oasgen-provider \
     -o jsonpath='{range .items[*]}{.status.containerStatuses[0].imageID}{"\n"}{end}' 2>/dev/null) || return 1
   [ -n "$pods" ] || return 1
@@ -533,7 +533,7 @@ CLAIMED=$(K -n "$NS" get restdefinitions.ogen.krateo.io -o jsonpath='{range .ite
 ok "oasgen claims a grant: $CLAIMED"
 
 bold "SUBJECT -- can each controller read the Secret it was granted?"
-mapfile -t DEPLOYS < <(K -n "$NS" get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null | grep -vE '^[[:space:]]*$' )
+mapfile -t DEPLOYS < <(K -n "$NS" get deployments.apps -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.serviceAccountName}{"\n"}{end}' 2>/dev/null | grep -vE '^[[:space:]]*$' )
 [ "${#DEPLOYS[@]}" -gt 0 ] || void "could not list Deployments in $NS, so no controller ServiceAccount was examined."
 
 FINDINGS=0; EXAMINED=0
