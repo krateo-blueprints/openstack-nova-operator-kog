@@ -260,7 +260,7 @@ render(){
     oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
     --version "$VER" -n "$NS" --wait --timeout 10m || fail "provider chart $VER"
   say "provider image actually running"
-  $K -n "$NS" get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.spec.template.spec.containers[0].image}{"\n"}{end}'
+  $K -n "$NS" get deployments.apps -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.spec.template.spec.containers[0].image}{"\n"}{end}'
 
   say "install this chart against an unroutable endpoint"
   $H upgrade --install nova "$STAGE/chart" -n "$NS" \
@@ -306,7 +306,7 @@ print("\n".join(sorted(c["spec"]["names"]["plural"] for c in d["items"]
   python3 "$REPO_ROOT/hack/render-report.py" "$SCRATCH/rds-$VER.json" "$SCRATCH/crds-$VER.json" "$GROUP"
 
   say "every served resource version must have a controller"
-  $K -n "$NS" get deploy -o json > "$SCRATCH/deploys-$VER.json"
+  $K -n "$NS" get deployments.apps -o json > "$SCRATCH/deploys-$VER.json"
   "$REPO_ROOT/hack/assert-served-controlled.py" \
     "$SCRATCH/crds-$VER.json" "$SCRATCH/deploys-$VER.json" "$SCRATCH/rds-$VER.json" \
     || fail "a served resource version has no controller"
@@ -373,7 +373,7 @@ PYEOF
   SETTLE="${SETTLE_SECONDS:-45}"
   note "settling ${SETTLE}s before reading restart counts"
   sleep "$SETTLE"
-  $K -n "$NS" get deploy -o json > "$SCRATCH/deploys-settled-$VER.json"
+  $K -n "$NS" get deployments.apps -o json > "$SCRATCH/deploys-settled-$VER.json"
   $K -n "$NS" get pod    -o json > "$SCRATCH/pods-settled-$VER.json"
   # THE LOGS ARE THE ONLY THING THAT SEPARATES ALIVE FROM WORKING. Availability
   # and restart counts are both green on a controller blocked forever on a
@@ -382,12 +382,12 @@ PYEOF
   # failed `logs` read lands its own error text in the file, which contains
   # neither ownership line and therefore reads as VOID -- unknown, not healthy.
   LOGDIR="$SCRATCH/logs-$VER"; rm -rf "$LOGDIR"; mkdir -p "$LOGDIR"
-  $K -n "$NS" get deploy -o name > "$SCRATCH/depnames-$VER.txt"
+  $K -n "$NS" get deployments.apps -o name > "$SCRATCH/depnames-$VER.txt"
   sed 's|^deployment.apps/||' "$SCRATCH/depnames-$VER.txt" \
     | grep -- '-controller$' > "$SCRATCH/ctlnames-$VER.txt" || true
   while read -r d; do
     [ -n "$d" ] || continue
-    $K -n "$NS" logs "deploy/$d" --tail=400 > "$LOGDIR/$d.log" 2>&1 || true
+    $K -n "$NS" logs "deployments.apps/$d" --tail=400 > "$LOGDIR/$d.log" 2>&1 || true
   done < "$SCRATCH/ctlnames-$VER.txt"
   note "captured $(wc -l < "$SCRATCH/ctlnames-$VER.txt" | tr -d ' ') controller log(s)"
   # THE LEASE OBJECTS ARE THE VERDICT, not the log lines. Both ownership log

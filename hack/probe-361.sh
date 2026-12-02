@@ -285,7 +285,7 @@ spec:
 EOF
 )
 printf '%s\n' "$MOCK_MANIFEST" | sed "s/__FAKE_ID__/$FAKE_ID/g" | K apply -n "$NS" -f - >/dev/null
-K -n "$NS" rollout status deploy/mocknova --timeout=180s >/dev/null
+K -n "$NS" rollout status deployments.apps/mocknova --timeout=180s >/dev/null
 # Prove the mock answers BOTH shapes before trusting any conclusion drawn from
 # which one the controller picks.
 K -n "$NS" run mockprobe --rm -i --restart=Never --image=curlimages/curl:8.11.0 -- \
@@ -366,7 +366,7 @@ echo "  observing for 240s..."
 sleep 240
 
 say "WHAT LEFT THE CONTROLLER (the instrument)"
-LOG=$(K -n "$NS" logs deploy/mocknova --tail=-1 2>/dev/null || true)
+LOG=$(K -n "$NS" logs deployments.apps/mocknova --tail=-1 2>/dev/null || true)
 if [ -z "$LOG" ]; then
   bad "the mock received NOTHING. The precondition failed: the controller never"
   bad "called the endpoint, so no conclusion about substitution is available."

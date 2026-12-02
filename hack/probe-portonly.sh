@@ -498,7 +498,7 @@ DRYLOG
       *"create configmap"*)     echo "apiVersion: v1"; echo "kind: ConfigMap"; return 0 ;;
       *"rollout status"*)       return 0 ;;
       *"run probe-po-"*)        echo 200; return 0 ;;
-      *"logs deploy/mock-portonly"*) dry_log; return 0 ;;
+      *"logs deployments.apps/mock-portonly"*) dry_log; return 0 ;;
       *resourceVersion*)        local n; n=$(cat "$DRY_RVFILE"); echo $((n+1)) > "$DRY_RVFILE"; echo "rv$n"; return 0 ;;
       *status.conditions*)      echo "type=Ready status=False reason=Creating message=dry run"; return 0 ;;
       *delete*)                 return 0 ;;
@@ -631,9 +631,9 @@ spec:
     # which is the whole point of sub-arm B: an empty port must default to 80.
     - { name: default-port, port: 80,   targetPort: 8081 }
 YAML
-K -n "$NS" rollout status deploy/mock-portonly --timeout=180s >/dev/null 2>&1 \
+K -n "$NS" rollout status deployments.apps/mock-portonly --timeout=180s >/dev/null 2>&1 \
   || void "the mock never became ready, so nginx may have rejected the three-server
-    config. Nothing was measured; check: kubectl -n $NS logs deploy/mock-portonly"
+    config. Nothing was measured; check: kubectl -n $NS logs deployments.apps/mock-portonly"
 ok "mock rolled out with three server blocks and a three-port Service"
 
 # ---- the log reader ---------------------------------------------------------
@@ -661,7 +661,7 @@ PORTONLY_AWK='
 '
 # ---8<--- END PORTONLY_AWK
 MOCK_TAIL=800
-read_records() { K -n "$NS" logs deploy/mock-portonly --tail="$MOCK_TAIL" 2>/dev/null | awk "$PORTONLY_AWK"; }
+read_records() { K -n "$NS" logs deployments.apps/mock-portonly --tail="$MOCK_TAIL" 2>/dev/null | awk "$PORTONLY_AWK"; }
 n_records()    { printf '%s\n' "$1" | grep -c . ; }
 
 bold "POSITIVE CONTROL -- :9090 must be able to log BOTH states before any absence is read"
@@ -727,7 +727,7 @@ if [ "${C_PRESENT:-000}" != "200" ] || [ "${C_ABSENT:-000}" != "200" ]; then
   say "  --- the pod: phase, readiness and restarts ---"
   K -n "$NS" get pods -l app=mock-portonly -o wide 2>&1 | sed 's/^/      /'
   say "  --- nginx's own last words ---"
-  K -n "$NS" logs deploy/mock-portonly --tail=15 2>&1 | sed 's/^/      /'
+  K -n "$NS" logs deployments.apps/mock-portonly --tail=15 2>&1 | sed 's/^/      /'
   void "the probe's own requests to :9090 did not both get 200 (with-token=${C_PRESENT:-none}
     without-token=${C_ABSENT:-none}). That is a connectivity or Service failure, not a
     finding about credentials, and every verdict below would have been about this.
@@ -1011,7 +1011,7 @@ K -n "$NS" delete "computeflavors.${GROUP}" "$CR" --ignore-not-found --timeout=6
 K -n "$NS" delete "computeflavors.${GROUP}" "${CR}-b" --ignore-not-found --timeout=60s >/dev/null 2>&1
 K -n "$NS" delete "computeflavorconfigurations.${GROUP}" "$CFG" --ignore-not-found >/dev/null 2>&1
 K -n "$NS" delete secret "$SEC" --ignore-not-found >/dev/null 2>&1
-K -n "$NS" delete deploy/mock-portonly svc/mock-portonly cm/mock-portonly-conf --ignore-not-found >/dev/null 2>&1
+K -n "$NS" delete deployments.apps/mock-portonly svc/mock-portonly cm/mock-portonly-conf --ignore-not-found >/dev/null 2>&1
 rm -rf "$STAGE"
 if [ "$DRY" = "1" ]; then
   rm -f "$DRY_RVFILE"

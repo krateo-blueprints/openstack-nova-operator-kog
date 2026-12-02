@@ -61,7 +61,7 @@ K() {
     # Shapes, not emptiness: one controller pod, one ReplicaSet, six Ready
     # RestDefinitions, a ConfigMap carrying the stamp. Enough for every guard
     # to pass so the whole path runs.
-    # ORDER MATTERS: `get deploy -o name` and `get deploy -o jsonpath=...`
+    # ORDER MATTERS: `get deployments.apps -o name` and `get deployments.apps -o jsonpath=...`
     # must answer differently, because _controllers_ready compares the counts
     # they produce. A single answer for both made the guard fail and the
     # traversal stop at the first precondition -- which is a dry run that
@@ -74,8 +74,8 @@ K() {
       # stub-ordering bugs in a row, both of which made the dry run traverse
       # less than it appeared to.
       *kube-system*)            echo '{"items":[]}' ;;
-      *"get deploy -o name"*)   echo "deployment.apps/nova-flavor-controller" ;;
-      *"get deploy"*)           echo "nova-flavor-controller 1" ;;
+      *"get deployments.apps -o name"*)   echo "deployment.apps/nova-flavor-controller" ;;
+      *"get deployments.apps"*)           echo "nova-flavor-controller 1" ;;
       *restdefinitions*)        printf 'True\nTrue\nTrue\nTrue\nTrue\nTrue\n' ;;
       *"get crd"*)              printf 'ComputeFlavorConfiguration\tnova.openstack.krateo.io\tv1alpha1\n' ;;
       *"get configmap"*)        echo "cm=map[PROBE_590_STAMP:$STAMP]" ;;
@@ -308,9 +308,9 @@ _rolls_between() {
 }
 _controllers_ready() {
   local want got
-  want=$(K -n "$NS" get deploy -o name 2>/dev/null | grep -c 'controller$') || return 1
+  want=$(K -n "$NS" get deployments.apps -o name 2>/dev/null | grep -c 'controller$') || return 1
   [ "${want:-0}" -gt 0 ] || return 1
-  got=$(K -n "$NS" get deploy -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.readyReplicas}{"\n"}{end}' 2>/dev/null \
+  got=$(K -n "$NS" get deployments.apps -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.readyReplicas}{"\n"}{end}' 2>/dev/null \
     | awk '/controller /{ if ($2+0 >= 1) n++ } END{print n+0}')
   [ "$got" = "$want" ]
 }
@@ -363,8 +363,8 @@ esac
 # A FRESH CLUSTER HAS ZERO RESTARTS BY CONSTRUCTION, so the check above proves
 # nothing on a new build. The live control does: the GC runs inside the kcm.
 K -n "$NS" create deployment probe-590-gc --image=registry.k8s.io/pause:3.9 --replicas=1 >/dev/null 2>&1 || true
-if K -n "$NS" get deployment probe-590-gc >/dev/null 2>&1; then
-  K -n "$NS" delete deployment probe-590-gc --wait=false >/dev/null 2>&1 || true
+if K -n "$NS" get deployments.apps probe-590-gc >/dev/null 2>&1; then
+  K -n "$NS" delete deployments.apps probe-590-gc --wait=false >/dev/null 2>&1 || true
   GCOK=no
   for _ in $(seq 1 15); do
     if [ "$(K -n "$NS" get rs -l app=probe-590-gc --no-headers 2>/dev/null | wc -l | tr -d ' ')" = "0" ]; then GCOK=yes; break; fi

@@ -1449,7 +1449,7 @@ A method that reported it missing would have been reporting its own failure.
 > **Run this before any of this repo's `oasgen-provider` install snippets:**
 >
 > ```bash
-> kubectl get deploy -n krateo-system \
+> kubectl get deployments.apps -n krateo-system \
 >   -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[*].image}{"\n"}{end}' \
 >   | grep -i oasgen
 > ```
@@ -2175,7 +2175,7 @@ different numbers, and the arm that produced this table derives it on every run:
 
 ```bash
 P=.spec.template.spec.containers[0].readinessProbe
-kubectl -n krateo-system get deploy <controller> \
+kubectl -n krateo-system get deployments.apps <controller> \
   -o jsonpath="{$P.periodSeconds}{'\t'}{$P.failureThreshold}{'\n'}"
 ```
 
@@ -2188,7 +2188,7 @@ already refusing while the kubelet has not yet acted.
 
 ```bash
 kubectl -n krateo-system get pods -l app.kubernetes.io/name=<controller>
-kubectl -n krateo-system exec deploy/<controller> -- wget -qO- localhost:8081/readyz
+kubectl -n krateo-system exec deployments.apps/<controller> -- wget -qO- localhost:8081/readyz
 kubectl auth can-i get leases.coordination.k8s.io/<lease-name> \
   -n krateo-system --as=system:serviceaccount:krateo-system:<controller-sa>
 ```

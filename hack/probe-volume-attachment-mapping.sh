@@ -394,7 +394,7 @@ spec:
   selector: { app: vam-mock }
   ports: [ { port: 8080, targetPort: 8080 } ]
 EOF
-K -n "$NS" rollout status deploy/vam-mock --timeout=180s > /dev/null \
+K -n "$NS" rollout status deployments.apps/vam-mock --timeout=180s > /dev/null \
   || void "the mock never became ready, so nothing was ever offered a request."
 
 # ENDPOINTS BEFORE CURL. `rollout status` returning means the pod passed its
@@ -463,10 +463,10 @@ curl_through() {
 # lists what IS in the namespace.
 controller_logs() {
   local dep
-  dep=$(K -n "$NS" get deploy -o name 2>/dev/null | grep -m1 'volume-attachment-controller')
+  dep=$(K -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 'volume-attachment-controller')
   if [ -z "${dep:-}" ]; then
     printf '    no volume-attachment-controller Deployment exists. The namespace holds:\n'
-    K -n "$NS" get deploy -o name 2>/dev/null | sed 's/^/      /' || printf '      (could not list Deployments)\n'
+    K -n "$NS" get deployments.apps -o name 2>/dev/null | sed 's/^/      /' || printf '      (could not list Deployments)\n'
     return 0
   fi
   printf '    logs from %s:\n' "$dep"

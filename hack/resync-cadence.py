@@ -9,7 +9,7 @@
 # VOIDs on cadence by its own rule (< 3 full passes); that is expected, not a gate.
 """Did rest-dynamic-controller's resync actually fire every `resyncInterval`?  OFFLINE: reads a log.
 
-    kubectl logs deploy/<rdc> | hack/resync-cadence.py
+    kubectl logs deployments.apps/<rdc> | hack/resync-cadence.py
     hack/resync-cadence.py rdc.log          (`-` or no argument reads stdin)
 
 This tool never spawns anything, never touches a cluster and never writes a file. It reads a

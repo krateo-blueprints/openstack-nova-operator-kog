@@ -77,7 +77,7 @@ helm upgrade --install oasgen-provider \
 Wait for the controller to be ready:
 
 ```bash
-kubectl -n krateo-system rollout status deploy/oasgen-provider
+kubectl -n krateo-system rollout status deployments.apps/oasgen-provider
 ```
 
 ## 3. Discover your Nova endpoint and fetch a Keystone token
@@ -115,7 +115,7 @@ Verify:
 
 ```bash
 kubectl -n krateo-system get restdefinitions
-kubectl -n krateo-system get deploy
+kubectl -n krateo-system get deployments.apps
 #         nova-server-controller                         1/1   (appears once Ready)
 # Wait for the RestDefinition to reach Ready=True - that means the
 # generated CRDs have been installed and the rest-dynamic-controller

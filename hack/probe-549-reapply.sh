@@ -195,8 +195,8 @@ esac
 # time how long its ReplicaSet survives. The GC runs in the kcm, so a healthy
 # cluster collects in about a second and a starved one does not collect at all.
 K -n "$NS" create deployment probe-549-gc --image=registry.k8s.io/pause:3.9 --replicas=1 >/dev/null 2>&1 || true
-if K -n "$NS" get deployment probe-549-gc >/dev/null 2>&1; then
-  K -n "$NS" delete deployment probe-549-gc --wait=false >/dev/null 2>&1 || true
+if K -n "$NS" get deployments.apps probe-549-gc >/dev/null 2>&1; then
+  K -n "$NS" delete deployments.apps probe-549-gc --wait=false >/dev/null 2>&1 || true
   GCOK=no
   for _ in $(seq 1 15); do
     if [ "$(K -n "$NS" get rs -l app=probe-549-gc --no-headers 2>/dev/null | wc -l | tr -d ' ')" = "0" ]; then
@@ -224,7 +224,7 @@ fi
 # shellcheck disable=SC2329  # invoked immediately below
 _running_digest() {
   local pods digests
-  K -n "$NS" rollout status deploy/oasgen-provider --timeout=180s >/dev/null 2>&1 || return 1
+  K -n "$NS" rollout status deployments.apps/oasgen-provider --timeout=180s >/dev/null 2>&1 || return 1
   pods=$(K -n "$NS" get pod -l app.kubernetes.io/name=oasgen-provider \
     -o jsonpath='{range .items[*]}{.status.containerStatuses[0].imageID}{"\n"}{end}' 2>/dev/null) || return 1
   [ -n "$pods" ] || return 1

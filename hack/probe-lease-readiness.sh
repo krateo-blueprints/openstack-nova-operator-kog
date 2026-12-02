@@ -544,7 +544,7 @@ EOF
 # selector that matches nothing prints silence, and silence here is
 # indistinguishable from "the controller is not there".
 deploy_for() {
-  K -n "$NS" get deploy -o name 2>/dev/null | grep -m1 "$1" || true
+  K -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 "$1" || true
 }
 
 say "planting two minimal RestDefinitions: one SUBJECT, one CONTROL"

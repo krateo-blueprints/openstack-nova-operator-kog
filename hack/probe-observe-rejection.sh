@@ -942,7 +942,7 @@ spec:
   selector: { app: mock-${m} }
   ports: [ { port: 8080, targetPort: 8080 } ]
 EOF
-  K -n "$NS" rollout status "deploy/mock-${m}" --timeout=180s >/dev/null \
+  K -n "$NS" rollout status "deployments.apps/mock-${m}" --timeout=180s >/dev/null \
     || void "mock-${m} never became ready, so its arm was never offered anything."
 done
 ok "mock-noid, mock-ok and mock-reject are ready, each with its own Service and log"
@@ -1028,9 +1028,9 @@ wait_for "mock-reject to return any HTTP status to an in-cluster request" 15 6 \
 ok "noid=200-without-id, ok=200-with-id, reject=401, each confirmed through its Service"
 
 # records_from <mock> -> attribution records for that pod's whole log
-# EVERY LOG READ IS PINNED TO ONE NAMED POD, not to `deploy/mock-X`.
+# EVERY LOG READ IS PINNED TO ONE NAMED POD, not to `deployments.apps/mock-X`.
 #
-# `kubectl logs deploy/...` resolves the deployment to SOME pod, and immediately
+# `kubectl logs deployments.apps/...` resolves the deployment to SOME pod, and immediately
 # after a `rollout restart` completes the terminating old pod can still be the
 # one it picks. That is what happened on the second run: the empty-log control
 # fired with "4 request record(s) after a restart" while the NEW pod's log was
@@ -1155,10 +1155,10 @@ create_succeeded_at() {
 # reasoning about timestamps, and the emptiness is asserted rather than assumed.
 say "restarting the mocks so every arm starts from an empty log"
 for m in noid ok reject; do
-  K -n "$NS" rollout restart "deploy/mock-${m}" >/dev/null 2>&1
+  K -n "$NS" rollout restart "deployments.apps/mock-${m}" >/dev/null 2>&1
 done
 for m in noid ok reject; do
-  K -n "$NS" rollout status "deploy/mock-${m}" --timeout=180s >/dev/null \
+  K -n "$NS" rollout status "deployments.apps/mock-${m}" --timeout=180s >/dev/null \
     || void "mock-${m} did not come back after a restart."
   # Wait for the OLD pod to be gone, not merely for the new one to be ready --
   # that gap is what made the previous run read a terminating pod's log.
@@ -1289,7 +1289,7 @@ status_keys() { K -n "$NS" get "$RES" "$1" -o jsonpath='{.status.flavor}' 2>/dev
 # The witness has to be one layer out: the controller's own reconcile events for
 # this CR. Then "reconciled and made no request" is a RESULT -- the finding, in
 # fact -- and "did not reconcile" is still VOID.
-controller_dep() { K -n "$NS" get deploy -o name 2>/dev/null | grep -m1 'flavor-controller'; }
+controller_dep() { K -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 'flavor-controller'; }
 
 # reconcile_events <cr-name> -> how many log lines name that CR
 reconcile_events() {
@@ -1300,7 +1300,7 @@ reconcile_events() {
 
 resync_seconds() {
   local dep ns
-  dep=$(K -n "$NS" get deploy -o name 2>/dev/null | grep -m1 'flavor-controller')
+  dep=$(K -n "$NS" get deployments.apps -o name 2>/dev/null | grep -m1 'flavor-controller')
   [ -n "$dep" ] || return 1
   ns=$(K -n "$NS" logs "$dep" --tail=300 2>/dev/null \
        | sed -n 's/.*"resyncInterval":\([0-9][0-9]*\).*/\1/p' | head -1)
@@ -1493,7 +1493,7 @@ sed 's/^/    /' /tmp/probe-observe-del.log
 Z_D1=$(count_method noid DELETE)
 Z_DELTA=$((Z_D1 - Z_D0))
 printf '    controller DELETEs at the vendor: %s -> %s (delta %s)\n' "$Z_D0" "$Z_D1" "$Z_DELTA"
-K -n "$NS" logs "$(K -n "$NS" get deploy -o name | grep -m1 flavor-controller)" --tail=80 2>/dev/null \
+K -n "$NS" logs "$(K -n "$NS" get deployments.apps -o name | grep -m1 flavor-controller)" --tail=80 2>/dev/null \
   | grep -o '"msg":"[^"]*"' | tail -4 | sed 's/^/    controller said /'
 
 Z_EV=$(events_for probe-noid)

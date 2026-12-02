@@ -299,7 +299,7 @@ jobs:
             kubectl -n "$NS" get "$RD" -o wide || true
             kubectl -n "$NS" describe "$RD" | tail -80 || true
             echo "--- the provider log ---"
-            dep=$(kubectl -n "$NS" get deploy -o name | grep -m1 oasgen-provider || true)
+            dep=$(kubectl -n "$NS" get deployments.apps -o name | grep -m1 oasgen-provider || true)
             [ -n "$dep" ] && kubectl -n "$NS" logs "$dep" --tail=80 || true
             exit 1
           fi
@@ -309,7 +309,7 @@ jobs:
           echo "  $RD_N RestDefinitions Ready"
           [ "${RD_N:-0}" -ge 1 ] || { echo "::error::VOID -- zero RestDefinitions, so nothing was asserted"; exit 3; }
           kubectl get crd -o json > /tmp/sc-crds.json
-          kubectl -n "$NS" get deploy -o json > /tmp/sc-deploys.json
+          kubectl -n "$NS" get deployments.apps -o json > /tmp/sc-deploys.json
           kubectl -n "$NS" get "$RD" -o json > /tmp/sc-rds.json
           ./hack/assert-served-controlled.py /tmp/sc-crds.json /tmp/sc-deploys.json /tmp/sc-rds.json
 

@@ -265,7 +265,7 @@ PROBE_OBJS=(computeflavor/probe-401 computeflavorconfiguration/probe-401-cfg)
 cleanup() {
   say "cleanup -- the probe's objects only; the CLUSTER IS LEFT RUNNING"
   for o in "${PROBE_OBJS[@]}"; do K -n "$NS" delete "$o" --ignore-not-found --timeout=30s >/dev/null 2>&1 || true; done
-  K -n "$NS" delete deploy/mock-401 svc/mock-401 cm/mock-401-conf secret/probe-401-token \
+  K -n "$NS" delete deployments.apps/mock-401 svc/mock-401 cm/mock-401-conf secret/probe-401-token \
       --ignore-not-found --timeout=30s >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -333,7 +333,7 @@ spec:
   selector: { app: mock-401 }
   ports: [ { port: 8080, targetPort: 8080 } ]
 EOF
-K -n "$NS" rollout status deploy/mock-401 --timeout=180s >/dev/null \
+K -n "$NS" rollout status deployments.apps/mock-401 --timeout=180s >/dev/null \
   || void "mock-401 never became ready, so nothing was offered a 401."
 
 say "POSITIVE CONTROL: the mock must actually return $REJECT_STATUS"
@@ -381,7 +381,7 @@ fi
 # a quoted field after the status, so that pattern could never match again --
 # a check that silently becomes unsatisfiable is worse than one that was never
 # written, because it reads as a passing assertion.
-MOCKLOG=$(K -n "$NS" logs deploy/mock-401 --tail=50 2>/dev/null | grep -cE "\" $REJECT_STATUS \"" || true)
+MOCKLOG=$(K -n "$NS" logs deployments.apps/mock-401 --tail=50 2>/dev/null | grep -cE "\" $REJECT_STATUS \"" || true)
 if [ "${MOCKLOG:-0}" -lt 1 ]; then
   void "curl reported $REJECT_STATUS but the mock's own access log shows no
     $REJECT_STATUS-served line.
@@ -504,7 +504,7 @@ say "ATTRIBUTION -- which requests the CONTROLLER made, separate from the probe'
 # same reason) and this is what separates them.
 MOCK_TAIL=500
 ALOG=$(mktemp)
-K -n "$NS" logs deploy/mock-401 --tail="$MOCK_TAIL" 2>/dev/null | attribute_log > "$ALOG"
+K -n "$NS" logs deployments.apps/mock-401 --tail="$MOCK_TAIL" 2>/dev/null | attribute_log > "$ALOG"
 N_ALL=$(wc -l < "$ALOG" | tr -d ' ')
 
 # THE PROBE'S OWN LINE IS CHECKED FIRST, and this ordering is the point. If the
