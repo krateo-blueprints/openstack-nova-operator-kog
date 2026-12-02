@@ -570,7 +570,7 @@ with tempfile.TemporaryDirectory() as tmp:
             failures.append("4: the table does not notice hack/release-version.sh with %s loosened" % label)
 
 PERMS = "permissions:\n  contents: read\n  packages: write\n"
-CALL = "krateo-platformops/.github/.github/workflows/release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0\n"
+CALL = "krateo-platformops/.github/.github/workflows/release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0\n"
 DRY = "      dry_run: ${{ inputs.dry_run && 'true' || 'false' }}\n"
 PUBLISH_NEEDS = "  publish:\n    needs: derive\n"
 STAGE_FIRST = "      - name: The commit release-oci packaged is the commit the version names\n"
@@ -590,10 +590,10 @@ MUTATE = [
      "uses: %s@5825f8963e30193120c0460f6c6f31b596bf1ed8 # 1.13.2\n" % PUBLISHER),
     ("the index workflow called directly", "jobs:\n",
      "jobs:\n  index:\n    needs: derive\n    uses: %s@5825f8963e30193120c0460f6c6f31b596bf1ed8 # 1.13.2\n" % PUBLISHER),
-    ("release-oci unpinned", "release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0",
+    ("release-oci unpinned", "release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0",
      "release-oci.yaml@main"),
-    ("release-oci pinned by a tag", "release-oci.yaml@f948f9046df140da56e4668dbb14411f08ceeab4 # 3.1.0",
-     "release-oci.yaml@3.1.0"),
+    ("release-oci pinned by a tag", "release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0",
+     "release-oci.yaml@3.7.0"),
     ("an indexed channel", "      index_channel: none\n", "      index_channel: blueprints\n"),
     ("a secret passed to the call", DRY, DRY + "    secrets:\n      charts_publish_token: ${{ secrets.CHARTS_PUBLISH_TOKEN }}\n"),
     ("secrets: inherit", DRY, DRY + "    secrets: inherit\n"),
