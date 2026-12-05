@@ -184,4 +184,4 @@ jobs:
     # context today, and making this one required would hand an upstream
     # advisory-to-error flip the power to block every pull request in this
     # repository on a day nobody here changed anything.
-    uses: krateo-blueprints/charts/.github/workflows/repository-standard.yaml@f7efb919f4c8fbe37b01520e37790ab4b7404e63 # 1.14.2
+    uses: krateo-blueprints/charts/.github/workflows/repository-standard.yaml@bc8cda33683773a10d41777f640b33da4902f9a9 # 1.15.0
