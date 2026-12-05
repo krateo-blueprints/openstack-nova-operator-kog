@@ -14,7 +14,11 @@ this repo's chart lives in `chart/` and is published as openstack-nova-operator-
 
 NOT CHECKABLE BY CODE, and deliberately left to retracted-versions.yaml's header:
   - superseded versions do not belong in the list;
-  - a reason must separate what was measured from what was inferred.
+  - a reason must separate what was measured from what was inferred;
+  - `use` must name a version that actually lacks the defect. `1.0.1` retracted with
+    `use: 1.0.0` is syntactically perfect, yet if the behaviour it was retracted for is live
+    in 1.1.0 through 1.8.4 the remedy points backward into a version the fleet already left.
+    A retraction withdraws the version, not the change; only the author can check this.
 
 Published charts are discovered the way release-oci does: every Chart.yaml that is
 not a vendored subchart (parent dir named `charts` whose grandparent is itself a chart).
@@ -62,18 +66,31 @@ def validate(raw, published):
     if not isinstance(doc, dict) or "retracted" not in doc or doc["retracted"] is None:
         return ["the retracted key is absent or null; an empty list must be written as `retracted: []`"]
     if set(doc) != {"retracted"}:
-        return ["unknown top-level keys: %s" % sorted(set(doc) - {"retracted"})]
+        return ["unknown top-level keys: %s" % sorted(set(doc) - {"retracted"}, key=repr)]
     if not isinstance(doc["retracted"], list):
         return ["unparseable: retracted must be a list"]
     errs = []
-    seen = {}  # version -> index of the entry that first retracted it
+    seen = {}  # (version, chart) -> index of the entry that first retracted it
     for i, e in enumerate(doc["retracted"]):
         p = "entry %d: " % i
         if not isinstance(e, dict):
             errs.append(p + "not a mapping")
             continue
         if set(e) - ENTRY_KEYS:
-            errs.append(p + "unknown keys %s" % sorted(set(e) - ENTRY_KEYS))
+            errs.append(p + "unknown keys %s" % sorted(set(e) - ENTRY_KEYS, key=repr))
+
+        charts = e.get("charts")
+        valid_charts = []
+        if not isinstance(charts, list) or not charts:
+            errs.append(p + "names no chart")
+        else:
+            for c in charts:
+                if not isinstance(c, str):
+                    errs.append(p + "chart %r is not a string" % (c,))
+                elif c not in published:
+                    errs.append(p + "chart %r is not published by this repo" % (c,))
+                else:
+                    valid_charts.append(c)
 
         # The versions this entry retracts, collected only from well-formed values.
         mine = []
@@ -106,21 +123,17 @@ def validate(raw, published):
                         errs.append(p + "duplicate version %r within the entry" % (v,))
                     else:
                         mine.append(v)
+        # Keyed on the PAIR: the same version retracted for two different charts, with
+        # different remedies, is legitimate; the same pair twice is not.
         for v in mine:
-            if v in seen:
-                errs.append(p + "version %r is already retracted by entry %d" % (v, seen[v]))
-            else:
-                seen[v] = i
-
-        charts = e.get("charts")
-        if not isinstance(charts, list) or not charts:
-            errs.append(p + "names no chart")
-        else:
-            for c in charts:
-                if not isinstance(c, str):
-                    errs.append(p + "chart %r is not a string" % (c,))
-                elif c not in published:
-                    errs.append(p + "chart %r is not published by this repo" % (c,))
+            for c in valid_charts:
+                if (v, c) in seen:
+                    errs.append(
+                        p + "version %r is already retracted for chart %r by entry %d"
+                        % (v, c, seen[(v, c)])
+                    )
+                else:
+                    seen[(v, c)] = i
 
         use = e.get("use")
         if use is None or (isinstance(use, str) and not use.strip()):
@@ -147,7 +160,7 @@ CH = "openstack-nova-operator-kog"
 
 
 def self_test():
-    pub = {CH}
+    pub = {CH, "other-chart"}
 
     # ARM 1, FIRST AND ALONE. If the validator refuses a valid entry or the empty
     # list, every rejection below passes vacuously, so stop here and say so.
@@ -157,6 +170,8 @@ def self_test():
         ("empty list", "retracted: []\n"),
         ("valid single entry", GOOD),
         ("valid versions list", GOOD.replace("version: 0.1.0", "versions: [0.1.0, 0.1.2]")),
+        ("same version for two charts, different remedies", GOOD + GOOD.split("\n", 1)[1]
+         .replace(CH, "other-chart").replace("use: 0.1.1", "use: 0.1.2")),
     ]
     refused = [(n, validate(t, pub)) for n, t in valid if validate(t, pub)]
     for n, errs in refused:
@@ -210,7 +225,14 @@ def self_test():
         ("duplicate within versions", sub("version: 0.1.0", "versions: [0.1.0, 0.1.0]"),
          ["entry 0: duplicate version '0.1.0' within the entry"]),
         ("duplicate across entries", GOOD + GOOD.split("\n", 1)[1],
-         ["entry 1: version '0.1.0' is already retracted by entry 0"]),
+         ["entry 1: version '0.1.0' is already retracted for chart '%s' by entry 0" % CH]),
+        ("duplicate across entries, one shared chart",
+         GOOD + GOOD.split("\n", 1)[1].replace("[" + CH + "]", "[other-chart, " + CH + "]"),
+         ["entry 1: version '0.1.0' is already retracted for chart '%s' by entry 0" % CH]),
+        ("mixed-type unknown keys in an entry", GOOD + "    1: x\n    b: y\n",
+         ["entry 0: unknown keys ['b', 1]"]),
+        ("mixed-type unknown top-level keys", "retracted: []\n1: x\nb: y\n",
+         ["unknown top-level keys: ['b', 1]"]),
         # defect 4
         ("nested list in charts", sub("[" + CH + "]", "[[a]]"), ["entry 0: chart ['a'] is not a string"]),
         ("unknown chart", sub("[" + CH + "]", "[" + CH + ", frontend]"),
