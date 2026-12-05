@@ -92,11 +92,12 @@ jobs:
     # tests something we now meet (an index_channel, `packages: write`, a
     # chart_version on every dispatchable caller, no chart-push/publish-chart/
     # release-preflight call, no release-tag.yaml). What follows is kept because it is
-    # the reasoning the migration rests on, and because the deadline below is still ahead.
+    # the reasoning the migration rests on.
     #
-    # R5 BECOMES A FAILURE IN charts 1.15.0, ON 2026-12-02 BY THE AUTHOR'S STATED
-    # INTENT (krateo-blueprints/charts#66, implemented by charts#72, which was
-    # still OPEN when this was written: a date on an open PR is a plan, not a fact).
+    # R5 BECAME A FAILURE IN charts 1.15.0 AND THIS REPOSITORY PASSES IT. THE FLIP HAS
+    # LANDED AND IS MEASURED, NOT ANNOUNCED. It was announced for 2026-12-02 in
+    # krateo-blueprints/charts#66 and implemented by charts#72; the figures below are
+    # from the fetched files, not from either of those.
     # The announcement first named 1.14.0, and THAT WAS WRONG: 1.14.0 has already
     # shipped with R5 still advisory, byte-identical to 1.13.2 (11598 bytes, sha256
     # eea8265a..., 6 warn("R5 / 0 fail("R5 in both; the tag objects differ, 3e09cde448f4
@@ -115,30 +116,47 @@ jobs:
     # pinned advisory check does not become a failing check because its upstream
     # released a new version.
     #
-    # THE DEADLINE VERSION IS RE-DERIVED, NOT QUOTED, like the pin itself. Three
-    # version numbers in this one block were each true when written and wrong later:
-    # the pin (1.10.0, then 1.13.2, now 1.14.2), release-oci's pin (2.1.0, then 2.3.2,
-    # now 3.1.0) and this deadline (1.14.0, now 1.15.0). Re-derive it from the TITLE AND DIFF OF THE
-    # CHARTS PR THAT IMPLEMENTS THE FLIP (charts#72: its title says 1.15.0 and its
-    # diff says "A failure from charts 1.15.0"), not from the announcement issue,
-    # whose number the implementation did not use.
+    # THE FLIP, MEASURED. Counted on the fetched repository-standard.yaml at each tag
+    # by `grep -c` of `fail(` and `warn(` and of `fail("R5` and `warn("R5`. R5 is present
+    # in both files, which is the control that the count is reading the right rule:
+    #   1.14.2  13900 B  sha256 bc224ecd  fail()=14  warn()=9  R5: 0 fail / 6 warn
+    #   1.15.0  14415 B  sha256 b7ace377  fail()=20  warn()=4  R5: 6 fail / 1 warn
+    # The six new fail() conditions are all R5, and five of R5's six advisory warn()s
+    # became failures. The six R5 failure conditions at 1.15.0: no workflow calls
+    # release-oci; a release-oci call without `index_channel`; missing `packages:
+    # write`; a dispatchable caller with no `chart_version`; a call to
+    # release-preflight or publish-chart beside release-oci; and the existence of
+    # release-tag.yaml. This repository passes all six. Diffing the two checkers is
+    # the check; the release note is not.
     #
-    # WHAT THE DEADLINE ACTUALLY COSTS, then: not a red mark on 2 December, but
-    # the ability to ever move this pin again. Staying unmigrated would have
-    # frozen it at 1.13.2 permanently -- and a pin that can never move is a
-    # security argument lost, since the whole reason it is a SHA is that someone
-    # reviews the bump. That is the real reason to migrate on schedule rather
-    # than when something goes red. AND IT HAS NOW HAPPENED: the pin moved
-    # 1.13.2 -> 1.14.2 BECAUSE R5's last unmet condition (a push beside release-oci,
-    # prerelease.yaml's) was cleared, which is what made moving it safe. THE NEXT BUMP,
-    # to 1.15.0 when it ships, is the one where R5 becomes a failure and this
-    # repository's one-push-path setup is tested for real: read R5's block at that
-    # version before moving the pin, do not assume.
+    # WHY IT PASSES: PRIOR WORK, NOT THE BUMP BEING HARMLESS. The migration that cleared
+    # R5's last unmet condition (the chart-push beside release-oci in prerelease.yaml)
+    # had already landed before the pin moved. Had it not, this bump would have turned
+    # this repository red.
     #
-    # charts 1.15.0 IS PLANNED FOR 2026-12-02 AND CARRIES ONLY R5's warn() ->
-    # fail() FLIP (1.13.2, 1.14.0, 1.14.1 and 1.14.2 are all still 0 fail() for R5). This repository
-    # already satisfies R5 because it releases through release-oci, so that
-    # release should not change this repository's result.
+    # HOW THE BUMP ARRIVED: dependabot opened PR #359, which moved this file's pin
+    # from f7efb919f4c8fbe37b01520e37790ab4b7404e63 (1.14.2) to
+    # bc8cda33683773a10d41777f640b33da4902f9a9 (1.15.0), and it was merged WITHOUT the
+    # per-rule read this comment asks for. repository-standard is green on main at that
+    # pin, so nothing broke, but the documented practice was bypassed by automation, and
+    # the next tightening will arrive the same way.
+    #
+    # THE NEXT BUMP: re-derive the pin with `git ls-remote` and dereference annotated
+    # tags (see the method above), and diff fail()/warn() counts per rule before moving
+    # it. Because dependabot may move this pin before a human reads the new rules, the
+    # per-rule diff is worth doing AFTER such a bump as well as before a manual one.
+    #
+    # ANY VERSION NUMBER IN THIS BLOCK IS A READING, NOT A CONSTANT: re-derive it
+    # rather than quoting it. Three of them here were each true when written and wrong
+    # later: the pin (1.10.0, then 1.13.2, then 1.14.2, now 1.15.0), release-oci's pin
+    # (2.1.0, then 2.3.2, then 3.1.0, since 3.7.0 in the callers) and the flip's version
+    # (announced 1.14.0, landed 1.15.0).
+    #
+    # WHAT THE DEADLINE WOULD HAVE COST, kept as the reason to migrate on schedule:
+    # not a red mark on 2 December, but the ability to ever move this pin again.
+    # Staying unmigrated would have frozen it at 1.13.2 permanently -- and a pin that
+    # can never move is a security argument lost, since the whole reason it is a SHA is
+    # that someone reviews the bump.
     #
     # WHY 2.1.0 AND NOT 2.0.0: at 7da11cb (2.0.0) a chart skipped as
     # already-published is EXCLUDED from the `pushed` output
