@@ -233,6 +233,15 @@ jobs:
       - name: Install PyYAML for the shape screen
         run: pip install --quiet pyyaml
 
+      # retracted-versions.yaml is read by installer's pin gate; nothing else validates it. The
+      # self-test runs first and checks that a valid entry and the empty list are ACCEPTED before it
+      # checks any rejection, so a validator that refuses everything cannot pass.
+      - name: Validate retracted-versions.yaml
+        run: |
+          set -euo pipefail
+          python3 -I hack/check_retracted_versions.py --self-test
+          python3 -I hack/check_retracted_versions.py
+
       - name: Every RestDefinition must agree with the OAS it names
         run: python3 hack/check-restdefinition-shape.py
 
