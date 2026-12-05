@@ -2074,8 +2074,15 @@ def verify_every_script_is_exercised(errors):
         """
         base = re.escape(os.path.basename(path))
         name = r"(?:[\w./\-\"'$(){}]*/)?" + base + r"(?![\w.-])"
+        # OPTION FLAGS between interpreter and path (`python3 -I x.py`, the
+        # repo's own convention). Only flag SHAPES: -I / -euo / --flag /
+        # --flag=v, plus a value word after the few flags that take one
+        # (-X dev, -W error, -o pipefail, -O opt). Arbitrary words are NOT
+        # allowed, so `python3 -I the hack/x.sh` (prose) still reads as a mention.
+        flags = (r"(?:(?:-[A-Za-z]*[XWoO]\s+[\w.:=,\-]+|-{1,2}[A-Za-z][\w\-]*(?:=\S+)?)"
+                 r"\s+)*")
         forms = (
-            r"(?:^|[\s|&;(`])(?:bash|sh|zsh|python3?|uv run)\s+" + name,  # interpreter
+            r"(?:^|[\s|&;(`])(?:bash|sh|zsh|python3?|uv run)\s+" + flags + name,  # interpreter
             r"(?:^|[\s|&;(`])\./" + name,                                 # ./script
             r"(?:^|\s)run:\s*" + name,                                    # a bare run: step
             r"(?:^|\s)(?:source|\.)\s+" + name,                          # sourced
@@ -2087,6 +2094,13 @@ def verify_every_script_is_exercised(errors):
     # yes would make it vacuous while looking identical.
     for probe, want, why in (
         ("        run: bash hack/thing.sh --self-test", True, "an interpreter invocation"),
+        ("        run: python3 -I hack/thing.sh", True, "an interpreter invocation with an isolated-mode flag"),
+        ("        run: python3 -I hack/thing.sh --self-test", True, "a flagged interpreter invocation with trailing args"),
+        ("        run: python3 -X dev -I hack/thing.sh", True, "an interpreter invocation with a value-taking flag"),
+        ("        run: python3 --warn=all hack/thing.sh", True, "an interpreter invocation with a long flag=value"),
+        ("        run: bash -euo pipefail hack/thing.sh", True, "a bash invocation with -euo pipefail"),
+        ("  # python3 -I the hack/thing.sh manual", False, "prose after an interpreter and a flag"),
+        ("  python3 -I see also hack/thing.sh", False, "several prose words after a flag"),
         ("      run: hack/thing.sh", True, "a bare run: step"),
         ("  ./hack/thing.sh --flag", True, "a direct ./ invocation"),
         ("  source hack/thing.sh", True, "a sourced script"),
