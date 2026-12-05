@@ -12,14 +12,17 @@ permissions:
 jobs:
   repository-standard:
     # PINNED TO A FULL SHA, and the comment names the version it is: charts
-    # 1.14.2. Verified rather than copied from the message that proposed it --
-    # `git ls-remote ... refs/tags/1.14.2 refs/tags/1.14.2^{}`: `refs/tags/1.14.2` is an
-    # annotated tag object 648fef16da0f... that DEREFERENCES to f7efb919f4c8..., which
-    # is the SHA below (the same read on 1.13.2 returned 3e09cde448f4 and 5825f8963e30,
+    # 1.15.0. Verified rather than copied from the message that proposed it --
+    # `git ls-remote ... refs/tags/1.15.0 refs/tags/1.15.0^{}`: `refs/tags/1.15.0` is an
+    # annotated tag object cbebca558b12... that DEREFERENCES to bc8cda33683773a1..., which
+    # is the SHA below (the same read on 1.14.2 returned 648fef16da0f and f7efb919f4c8,
     # exactly what this file pinned before, which is the control that the dereference is
     # real). A tag ref and the commit it points at are different objects, and pinning the
-    # tag object would pin nothing a runner can check out. (1.6.0, 1.8.0, 1.10.0 and
-    # 1.13.2 were verified the same way and each in turn became this file's pin; this
+    # tag object would pin nothing a runner can check out. dependabot (PR #359) got that
+    # mechanic right: it pinned the dereferenced commit bc8cda33, not the tag object
+    # cbebca55. That is a separate matter from the per-rule read it skipped (see "HOW THE
+    # BUMP ARRIVED" below); only one of the two went wrong. (1.6.0, 1.8.0, 1.10.0, 1.13.2
+    # and 1.14.2 were verified the same way and each in turn became this file's pin; this
     # upstream moves several times a day, so treat any version in this file as stale and
     # re-derive it.)
     #
@@ -105,7 +108,7 @@ jobs:
     # really are different refs). AND THAT DATE COULD NEVER HAVE TURNED THIS
     # REPOSITORY RED ON ITS OWN, which is worth writing down because the
     # announcement lists this repository as one of two that would: the pin below
-    # is a full SHA at charts 1.14.2, and that checker has no clock and a pinned
+    # is a full SHA (charts 1.14.2 when this was reasoned, 1.15.0 now), and that checker has no clock and a pinned
     # body: nothing that arrives later changes what it does. (It was hermetic, files
     # only, through 1.13.2; since 1.14.1 it also makes one read-only GET of this
     # repository for R9, which on any failure falls back to an empty answer and can
